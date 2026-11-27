@@ -9,6 +9,7 @@ import pytest
 import respx
 
 from app import create_app
+from app.client.source.movie.fanedit_org import FaneditOrg
 from app.helper.config import TestConfig
 from app.helper.constants import URL_PREFIX_MATCHES, URL_PREFIX_METADATA
 
@@ -235,6 +236,93 @@ def test_plain_403_is_not_reported_as_a_challenge(caplog):
     assert resp.status_code == 503
     assert "403 Forbidden" in caplog.text
     assert "Cloudflare" not in caplog.text
+
+
+# ----------------------------------------------------------------------
+# Only fanedit.org is ever requested
+# ----------------------------------------------------------------------
+OFF_SITE_URLS = [
+    "https://example.com/star-wars-despecialized/",
+    "https://fanedit.org.example.com/",
+    "https://notfanedit.org/",
+    "https://fanedit.org@example.com/",
+    "https://user:pass@fanedit.org/",
+    "https://example.com\\@fanedit.org/",
+    "http://fanedit.org/star-wars-despecialized/",
+    "https://fanedit.org:8443/",
+    "http://127.0.0.1:32400/",
+    "file:///etc/passwd",
+    "//fanedit.org/",
+    "/relative/path/",
+    "https://[broken/",
+]
+
+
+@pytest.mark.parametrize("url", OFF_SITE_URLS)
+def test_off_site_rating_key_is_404_and_not_requested(url):
+    rating_key = FaneditOrg._url_to_rating_key(url)
+    with respx.mock(assert_all_called=False) as mock:
+        any_request = mock.route().mock(return_value=httpx.Response(200, html=DETAIL_PAGE_HTML))
+        resp = _client().get(f"{URL_PREFIX_METADATA}/{rating_key}")
+    assert resp.status_code == 404
+    assert any_request.call_count == 0
+
+
+@pytest.mark.parametrize(
+    "url, request_args",
+    [
+        (SEARCH_URL, ("post", URL_PREFIX_MATCHES, {"type": 1, "title": "Star Wars Despecialized"})),
+        (DETAIL_URL, ("get", f"{URL_PREFIX_METADATA}/{RATING_KEY}", None)),
+    ],
+    ids=["search", "detail"],
+)
+def test_off_site_redirect_is_503_and_not_followed(caplog, url, request_args):
+    method, path, body = request_args
+    client = _client()
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(url).mock(return_value=httpx.Response(302, headers={"Location": "https://example.com/x/"}))
+        elsewhere = mock.route(host="example.com").mock(return_value=httpx.Response(200, html=DETAIL_PAGE_HTML))
+        resp = client.open(path, method=method.upper(), json=body)
+    assert resp.status_code == 503
+    assert elsewhere.call_count == 0
+    assert "led outside the site" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "location, target",
+    [
+        ("/moved/", "https://fanedit.org/moved/"),
+        ("https://www.fanedit.org/moved/", "https://www.fanedit.org/moved/"),
+    ],
+    ids=["relative", "subdomain"],
+)
+def test_on_site_redirect_is_followed(location, target):
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(DETAIL_URL).mock(return_value=httpx.Response(301, headers={"Location": location}))
+        moved = mock.get(target).mock(return_value=httpx.Response(200, html=DETAIL_PAGE_HTML))
+        resp = _client().get(f"{URL_PREFIX_METADATA}/{RATING_KEY}")
+    assert resp.status_code == 200
+    assert moved.calls.last.request.headers["User-Agent"].startswith(f"{TestConfig.PROVIDER_USER_AGENT_NAME}/")
+
+
+def test_redirect_loop_is_503():
+    with respx.mock:
+        respx.get(DETAIL_URL).mock(return_value=httpx.Response(302, headers={"Location": DETAIL_URL}))
+        resp = _client().get(f"{URL_PREFIX_METADATA}/{RATING_KEY}")
+    assert resp.status_code == 503
+
+
+def test_off_site_search_results_are_dropped():
+    html = SEARCH_RESULTS_HTML.replace(
+        'href="/star-wars-despecialized/"', 'href="https://example.com/star-wars-despecialized/"'
+    )
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(SEARCH_URL).mock(return_value=httpx.Response(200, html=html))
+        resp = _client().post(
+            URL_PREFIX_MATCHES, json={"type": 1, "title": "Star Wars: Despecialized Edition", "manual": 1}
+        )
+    assert resp.status_code == 200
+    assert resp.get_json()["MediaContainer"]["Metadata"] == []
 
 
 def test_auto_and_manual_match_share_one_upstream_search():

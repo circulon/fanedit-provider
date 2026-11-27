@@ -81,10 +81,11 @@ class FaneditOrg:
     app/client/base.py.SourceClient for the interface this implements).
     If fanedit.org can't be reached or returns an error status (other than
     a 404 for a detail page), raises FaneditOrgError so the failure isn't
-    cached as "not found". Anything else that goes wrong (unexpected markup,
-    a malformed ratingKey) degrades to "found nothing" (empty list / None),
-    since scraping is inherently more fragile than a JSON API would be (see
-    the module docstring)."""
+    cached as "not found". Only fanedit.org (and its subdomains) is ever
+    requested - see _is_site_url. Anything else that goes wrong (unexpected
+    markup, a malformed ratingKey) degrades to "found nothing" (empty list /
+    None), since scraping is inherently more fragile than a JSON API would be
+    (see the module docstring)."""
 
     name = "fanedit_org"
     base_url: str = "https://fanedit.org"
@@ -126,6 +127,11 @@ class FaneditOrg:
             logger.warning("Could not derive a fanedit.org URL from ratingKey %r: %s", rating_key, exc)
             return None
 
+        # A ratingKey comes from the caller, so it can encode any URL at all.
+        if not self._is_site_url(url):
+            logger.warning("ratingKey %r points outside fanedit.org, not fetched: %r", rating_key, url)
+            return None
+
         try:
             detail = self._scrape_entry_detail(url)
         except FaneditOrgError:
@@ -141,6 +147,45 @@ class FaneditOrg:
     # ------------------------------------------------------------------
     # Raw HTTP + scraping mechanics
     # ------------------------------------------------------------------
+    def _is_site_url(self, url: str | httpx.URL) -> bool:
+        """True if ``url`` is on ``base_url``'s host or a subdomain of it,
+        with the same scheme and port and no credentials. Parsed by httpx,
+        so the check sees the same host the request would be sent to."""
+        try:
+            target = httpx.URL(url)
+            site = httpx.URL(self.base_url)
+            return (
+                target.scheme == site.scheme
+                and target.port == site.port
+                and not target.userinfo
+                and (target.host == site.host or target.host.endswith(f".{site.host}"))
+            )
+        except (httpx.InvalidURL, UnicodeError):
+            return False
+
+    def _get(self, url: str, params: dict[str, str] | None = None) -> httpx.Response:
+        """GETs a fanedit.org URL, following redirects one at a time so each
+        target is checked *before* it's requested. Raises FaneditOrgError for
+        a redirect that leaves the site."""
+        request = self.client.build_request(
+            "GET",
+            url,
+            params=params,
+            headers={"User-Agent": self.config.user_agent},
+            timeout=self._timeout,
+        )
+        for _ in range(self.client.max_redirects + 1):
+            if not self._is_site_url(request.url):
+                raise FaneditOrgError(
+                    f"fanedit.org request for {url!r} led outside the site to "
+                    f"{str(request.url)!r} - not followed"
+                )
+            resp = self.client.send(request, follow_redirects=False)
+            if resp.next_request is None:
+                return resp
+            request = resp.next_request
+        raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
+
     def _scrape_search_candidates(self, query: str) -> list[dict[str, Any]]:
         """Returns candidate dicts: ``{"url", "title"}`` always present;
         ``"thumb"`` and ``"year"`` present when the structured strategy finds
@@ -155,13 +200,7 @@ class FaneditOrg:
         params = {"query": self.config.match_type, "scope": "title", "keywords": query, "order": "rdate"}
 
         try:
-            resp = self.client.get(
-                url,
-                params=params,
-                headers={"User-Agent": self.config.user_agent},
-                timeout=self._timeout,
-                follow_redirects=True,
-            )
+            resp = self._get(url, params=params)
             _raise_if_challenged(resp, f"search {query!r}")
             resp.raise_for_status()
         except httpx.HTTPError as exc:
@@ -190,6 +229,9 @@ class FaneditOrg:
 
         deduped: dict[str, dict[str, Any]] = {}
         for candidate in candidates:
+            # An off-site link would become a ratingKey get_entry() refuses.
+            if not self._is_site_url(candidate["url"]):
+                continue
             deduped.setdefault(candidate["url"], candidate)
             if len(deduped) >= self.config.max_candidates:
                 break
@@ -204,12 +246,7 @@ class FaneditOrg:
         if the page doesn't exist (404) or couldn't be parsed. Raises
         FaneditOrgError if fanedit.org couldn't be reached."""
         try:
-            resp = self.client.get(
-                url,
-                headers={"User-Agent": self.config.user_agent},
-                timeout=self._timeout,
-                follow_redirects=True,
-            )
+            resp = self._get(url)
         except httpx.HTTPError as exc:
             raise FaneditOrgError(f"fanedit.org detail page request failed for {url!r}: {exc}") from exc
 
