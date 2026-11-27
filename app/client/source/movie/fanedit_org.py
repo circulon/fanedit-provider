@@ -38,10 +38,6 @@ from app.util.text_utils import parse_flexible_date
 
 logger = logging.getLogger(__name__)
 
-# Detail pages live under /ifdb/<slug>/ - used by _extract_generic's
-# fallback link scan (see _url_to_rating_key's docstring for the inverse).
-_DETAIL_PAGE_HREF_RE = re.compile(r"/ifdb/[^/]+/?$")
-
 # An IMDb title id, e.g. "tt0088763". Pulled out of the Additional Links
 # field by regex rather than by parsing the href as a URL, since some
 # entries' Amazon/IMDb links are malformed (duplicated/nested URLs) - the
@@ -280,15 +276,17 @@ class FaneditOrg:
 
     @staticmethod
     def _extract_generic(root, page_url: str) -> list[dict[str, Any]]:
-        """Falls back to a plain link-pattern scan if the structured markup
-        isn't there - more resilient to theme/class-name changes, less
-        resilient to URL-structure changes. Can only recover url/title, not
+        """Falls back to every listing-title link on the page if the
+        structured strategy finds nothing - it needs only the jrListingTitle
+        class, not the results container or row nesting. Matching on URL
+        shape isn't an option: entries live at the site root (/<slug>/), the
+        same as any other page. Can only recover url/title, not
         thumbnail/year."""
         try:
             results = []
-            for anchor in root.xpath("//a[@href]"):
+            for anchor in root.xpath('//*[contains(@class,"jrListingTitle")]//a[@href]'):
                 href = (anchor.get("href") or "").strip()
-                if not href or not _DETAIL_PAGE_HREF_RE.search(href):
+                if not href:
                     continue
                 title = anchor.xpath("string(.)").strip()
                 if not title:

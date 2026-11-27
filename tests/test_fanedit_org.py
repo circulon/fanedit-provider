@@ -26,9 +26,20 @@ SEARCH_RESULTS_HTML = """
 <div id="jr-pagenav-ajax">
   <div>
     <div class="jrListingThumbnail"><img data-jr-src="/img/thumb1.jpg"></div>
-    <div class="jrListingTitle"><a href="/ifdb/star-wars-despecialized/">Star Wars: Despecialized Edition</a></div>
+    <div class="jrListingTitle"><a href="/star-wars-despecialized/">Star Wars: Despecialized Edition</a></div>
     <div class="jrFaneditreleasedate"><div class="jrFieldValue"><a>March 2020</a></div></div>
   </div>
+</div>
+</body></html>
+"""
+
+# No known results container, so only the fallback can find the entry. The
+# other link has the same text but isn't a listing title.
+FALLBACK_RESULTS_HTML = """
+<html><body>
+<a href="/forums/star-wars-despecialized/">Star Wars: Despecialized Edition</a>
+<div class="renamed-results">
+  <section><h3 class="jrListingTitle"><a href="/star-wars-despecialized/">Star Wars: Despecialized Edition</a></h3></section>
 </div>
 </body></html>
 """
@@ -66,11 +77,11 @@ Restored the theatrical color grade.</div></div>
 </body></html>
 """
 
-# base64url(https://fanedit.org/ifdb/star-wars-despecialized/), padding stripped -
+# base64url(https://fanedit.org/star-wars-despecialized/), padding stripped -
 # what FaneditOrg._url_to_rating_key derives for DETAIL_URL below, and what
 # get_entry() must be able to turn back into that same URL.
-DETAIL_URL = "https://fanedit.org/ifdb/star-wars-despecialized/"
-RATING_KEY = "aHR0cHM6Ly9mYW5lZGl0Lm9yZy9pZmRiL3N0YXItd2Fycy1kZXNwZWNpYWxpemVkLw"
+DETAIL_URL = "https://fanedit.org/star-wars-despecialized/"
+RATING_KEY = "aHR0cHM6Ly9mYW5lZGl0Lm9yZy9zdGFyLXdhcnMtZGVzcGVjaWFsaXplZC8"
 
 
 def test_movie_match_round_trip():
@@ -88,6 +99,20 @@ def test_movie_match_round_trip():
     assert metadata[0]["type"] == "movie"
     assert metadata[0]["ratingKey"] == RATING_KEY
     assert metadata[0]["guid"] == f"{TestConfig.PROVIDER_IDENTIFIER}://movie/{RATING_KEY}"
+
+
+def test_match_falls_back_to_listing_title_links():
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(SEARCH_URL).mock(return_value=httpx.Response(200, html=FALLBACK_RESULTS_HTML))
+
+        resp = _client().post(
+            URL_PREFIX_MATCHES,
+            json={"type": 1, "title": "Star Wars: Despecialized Edition", "manual": 1},
+        )
+
+    assert resp.status_code == 200
+    metadata = resp.get_json()["MediaContainer"]["Metadata"]
+    assert [m["ratingKey"] for m in metadata] == [RATING_KEY]
 
 
 def test_movie_full_metadata_round_trip():
