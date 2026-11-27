@@ -168,8 +168,16 @@ def test_version_comes_from_pyproject():
     assert app.test_client().get("/").get_json()["MediaProvider"]["version"] == _pyproject_version()
 
 
-def test_user_agent_is_name_and_major_minor():
+def test_user_agent_is_name_version_and_url():
     config = _load(TestConfig)
+    major, minor = _pyproject_version().split(".")[:2]
+    assert config["PROVIDER_USER_AGENT"] == (
+        f"{TestConfig.PROVIDER_USER_AGENT_NAME}/{major}.{minor} (+{TestConfig.PROVIDER_USER_AGENT_URL})"
+    )
+
+
+def test_user_agent_without_url_is_name_and_version():
+    config = _load(type("C", (TestConfig,), {"PROVIDER_USER_AGENT_URL": ""}))
     major, minor = _pyproject_version().split(".")[:2]
     assert config["PROVIDER_USER_AGENT"] == f"{TestConfig.PROVIDER_USER_AGENT_NAME}/{major}.{minor}"
 

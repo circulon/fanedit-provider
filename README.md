@@ -126,6 +126,11 @@ All options are set via environment variables
   - default: 25
 - `FANEDIT_ORG_MATCH_TYPE` fanedit.org keyword match mode: `all`, `any` or `exact`
   - default: all
+- `PROVIDER_USER_AGENT_URL` contact URL included in the user agent sent to fanedit.org (empty to leave it out)
+  - default: https://github.com/circulon/fanedit-provider
+
+If the log reports a Cloudflare challenge, fanedit.org is asking for a browser check that the provider can't complete,
+and requests return `503`. The Ray ID in the log message identifies the blocked request to the site's operators.
 
 ### Server
 

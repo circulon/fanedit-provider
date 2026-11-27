@@ -57,6 +57,20 @@ class FaneditOrgError(SourceUnavailableError):
     cached, so the next request tries again; the route layer returns 503."""
 
 
+def _raise_if_challenged(resp: httpx.Response, what: str) -> None:
+    """Raises FaneditOrgError if Cloudflare answered with a challenge page
+    (marked by its ``cf-mitigated`` header) rather than fanedit.org's own
+    response, so the log says why instead of showing a bare status code. The
+    Ray ID lets the site's operators find the blocked request."""
+    if resp.headers.get("cf-mitigated") != "challenge":
+        return
+    raise FaneditOrgError(
+        f"fanedit.org returned a Cloudflare challenge (HTTP {resp.status_code}, "
+        f"Ray ID {resp.headers.get('cf-ray', 'unknown')}) for {what} - it asks for a "
+        "browser check that this provider can't complete"
+    )
+
+
 @dataclass
 class FaneditOrgConfig:
     match_type: str = "all"  # all | any | exact - fanedit.org's own keyword-match mode
@@ -152,6 +166,7 @@ class FaneditOrg:
                 timeout=self._timeout,
                 follow_redirects=True,
             )
+            _raise_if_challenged(resp, f"search {query!r}")
             resp.raise_for_status()
         except httpx.HTTPError as exc:
             raise FaneditOrgError(f"fanedit.org search request failed for {query!r}: {exc}") from exc
@@ -202,6 +217,7 @@ class FaneditOrg:
         except httpx.HTTPError as exc:
             raise FaneditOrgError(f"fanedit.org detail page request failed for {url!r}: {exc}") from exc
 
+        _raise_if_challenged(resp, f"detail page {url!r}")
         if resp.status_code == 404:
             logger.info("fanedit.org detail page not found: %r", url)
             return None

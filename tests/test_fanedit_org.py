@@ -5,6 +5,7 @@ fanedit.org's HTML responses. IFDB only enables a movie source
 there's no show/tvmaze source to exercise here.
 """
 import httpx
+import pytest
 import respx
 
 from app import create_app
@@ -181,6 +182,34 @@ def test_search_outage_is_503():
         respx.get(SEARCH_URL).mock(side_effect=httpx.ConnectTimeout("slow"))
         resp = _client().post(URL_PREFIX_MATCHES, json={"type": 1, "title": "Star Wars Despecialized"})
     assert resp.status_code == 503
+
+
+@pytest.mark.parametrize(
+    "url, request_args",
+    [
+        (SEARCH_URL, ("post", URL_PREFIX_MATCHES, {"type": 1, "title": "Star Wars Despecialized"})),
+        (DETAIL_URL, ("get", f"{URL_PREFIX_METADATA}/{RATING_KEY}", None)),
+    ],
+    ids=["search", "detail"],
+)
+def test_cloudflare_challenge_is_503_and_logged(caplog, url, request_args):
+    method, path, body = request_args
+    client = _client()
+    challenge = httpx.Response(403, headers={"cf-mitigated": "challenge", "cf-ray": "abc123-PER"})
+    with respx.mock:
+        respx.get(url).mock(return_value=challenge)
+        resp = client.open(path, method=method.upper(), json=body)
+    assert resp.status_code == 503
+    assert "Cloudflare challenge (HTTP 403, Ray ID abc123-PER)" in caplog.text
+
+
+def test_plain_403_is_not_reported_as_a_challenge(caplog):
+    with respx.mock:
+        respx.get(SEARCH_URL).mock(return_value=httpx.Response(403))
+        resp = _client().post(URL_PREFIX_MATCHES, json={"type": 1, "title": "Star Wars Despecialized"})
+    assert resp.status_code == 503
+    assert "403 Forbidden" in caplog.text
+    assert "Cloudflare" not in caplog.text
 
 
 def test_auto_and_manual_match_share_one_upstream_search():

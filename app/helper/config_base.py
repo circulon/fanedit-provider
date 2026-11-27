@@ -23,7 +23,8 @@ and gunicorn.conf.py):
 3. Derived settings (can't be set in a Config class or by env var):
    - ``PROVIDER_VERSION``: ``project.version`` in pyproject.toml.
    - ``PROVIDER_USER_AGENT``: ``<PROVIDER_USER_AGENT_NAME>/<major>.<minor>``
-     of that version, e.g. "FanEditProvider/1.1".
+     of that version, followed by ``(+<PROVIDER_USER_AGENT_URL>)`` if one is
+     set, e.g. "FanEditProvider/1.1 (+https://example.com/provider)".
    - ``SOURCE_CATEGORIES``: from the ``ENABLE_<CATEGORY>_SOURCES`` /
      ``<CATEGORY>_SOURCES`` pairs. A category you don't mention is disabled.
 """
@@ -100,6 +101,9 @@ class BaseConfig:
     # Name part of PROVIDER_USER_AGENT, which is sent to upstream sources as
     # "<name>/<major>.<minor>" of the pyproject.toml version.
     PROVIDER_USER_AGENT_NAME: str = "MetadataProvider"
+    # Where an upstream operator can find out about this provider; added to
+    # the user agent as "(+<url>)". Empty = left out.
+    PROVIDER_USER_AGENT_URL: str = ""
 
     # --- Metadata sources ---------------------------------------------------
     # Per category: ENABLE_<CATEGORY>_SOURCES (bool) and <CATEGORY>_SOURCES
@@ -162,8 +166,14 @@ def load_config(
         _apply_env_overrides(config, settings)
     config["LOG_LEVEL"] = str(config.get("LOG_LEVEL", "INFO")).upper()
     config["PROVIDER_VERSION"] = project_version()
-    config["PROVIDER_USER_AGENT"] = f"{config['PROVIDER_USER_AGENT_NAME']}/{short_version(config['PROVIDER_VERSION'])}"
+    config["PROVIDER_USER_AGENT"] = _user_agent(config)
     config["SOURCE_CATEGORIES"] = source_categories(config)
+
+
+def _user_agent(config: dict[str, Any]) -> str:
+    agent = f"{config['PROVIDER_USER_AGENT_NAME']}/{short_version(config['PROVIDER_VERSION'])}"
+    url = config.get("PROVIDER_USER_AGENT_URL")
+    return f"{agent} (+{url})" if url else agent
 
 
 def _settings_of(config_object: type) -> dict[str, Any]:

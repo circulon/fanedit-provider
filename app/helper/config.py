@@ -10,7 +10,8 @@ class Config(BaseConfig):
     # --- Provider identity -------------------------------------------------
     PROVIDER_IDENTIFIER = "tv.plex.agents.custom.circulon.fanedit"
     PROVIDER_TITLE = "FanEdit Movies"
-    PROVIDER_USER_AGENT_NAME = "FanEditProvider"  # -> "FanEditProvider/<x.y>"
+    PROVIDER_USER_AGENT_NAME = "FanEditProvider"  # -> "FanEditProvider/<x.y> (+<url>)"
+    PROVIDER_USER_AGENT_URL = "https://github.com/circulon/fanedit-provider"
 
     # --- Metadata sources (every other category is disabled) ---------------
     ENABLE_MOVIE_SOURCES = True
