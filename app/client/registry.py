@@ -14,6 +14,8 @@ Adding a new source
        plain field becomes a setting named ``TMDB_LITE_<FIELD>`` (e.g.
        ``TMDB_LITE_TIMEOUT``), overridable in app/helper/config.py or by
        env var. A ``user_agent`` field is filled from PROVIDER_USER_AGENT.
+       A field can name its setting itself, without the prefix:
+       ``field(default="", metadata={"setting": "SOME_URL"})``.
 2. Add "tmdb_lite" to that category's <CATEGORY>_SOURCES setting (in
    app/helper/config.py, or the env var of the same name) and make sure
    ENABLE_<CATEGORY>_SOURCES is true.
@@ -117,9 +119,10 @@ _SOURCE_CLASSES: dict[SourceType, dict[str, _DiscoveredSource]] = {
 }
 
 
-def _source_setting_key(source_name: str, field_name: str) -> str:
-    """e.g. ("fanedit_org", "timeout") -> "FANEDIT_ORG_TIMEOUT"."""
-    return f"{source_name}_{field_name}".upper()
+def _source_setting_key(source_name: str, f: dataclasses.Field) -> str:
+    """e.g. ("fanedit_org", <timeout field>) -> "FANEDIT_ORG_TIMEOUT", unless
+    the field's metadata names its own ``setting``."""
+    return f.metadata.get("setting") or f"{source_name}_{f.name}".upper()
 
 
 def _configurable_fields(source: _DiscoveredSource) -> list[dataclasses.Field]:
@@ -154,7 +157,7 @@ def source_setting_defaults() -> dict[str, Any]:
     for sources in _SOURCE_CLASSES.values():
         for name, source in sources.items():
             for f in _configurable_fields(source):
-                defaults[_source_setting_key(name, f.name)] = _field_default(f)
+                defaults[_source_setting_key(name, f)] = _field_default(f)
     return defaults
 
 
@@ -165,9 +168,9 @@ def _build_source(config: Mapping[str, Any], name: str, source: _DiscoveredSourc
     if source.config_cls is None:
         return source.cls()
     kwargs = {
-        f.name: config[_source_setting_key(name, f.name)]
+        f.name: config[_source_setting_key(name, f)]
         for f in _configurable_fields(source)
-        if _source_setting_key(name, f.name) in config
+        if _source_setting_key(name, f) in config
     }
     if "user_agent" in {f.name for f in dataclasses.fields(source.config_cls)}:
         kwargs["user_agent"] = config["PROVIDER_USER_AGENT"]

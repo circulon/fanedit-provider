@@ -22,7 +22,7 @@ need updating.
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 import re
 from typing import Any
@@ -32,9 +32,11 @@ import httpx
 from lxml import html as lxml_html
 
 from app.client.base import ImageEntry, PersonEntry, RatingEntry, SourceMetadata, SourceUnavailableError
+from app.helper.config_base import ConfigError
 from app.schema.plex import MetadataType
 from app.util.scoring import title_match_score
 from app.util.text_utils import parse_flexible_date
+from app.util.ttl_cache import TTLCache
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,12 @@ _IMDB_ID_RE = re.compile(r"tt\d{7,9}")
 
 # The first run of digits in a runtime string, e.g. "102 minutes" -> 102.
 _MINUTES_RE = re.compile(r"\d+")
+
+# How long a detail page fetched by a search redirect is kept for get_entry().
+_REDIRECT_REUSE_SECONDS = 60
+
+# Services that can solve a challenge (CHALLENGE_SOLVER).
+_SOLVERS = ("flaresolverr", "byparr")
 
 
 class FaneditOrgError(SourceUnavailableError):
@@ -63,7 +71,7 @@ def _raise_if_challenged(resp: httpx.Response, what: str) -> None:
     raise FaneditOrgError(
         f"fanedit.org returned a Cloudflare challenge (HTTP {resp.status_code}, "
         f"Ray ID {resp.headers.get('cf-ray', 'unknown')}) for {what} - it asks for a "
-        "browser check that this provider can't complete"
+        "browser check that wasn't passed"
     )
 
 
@@ -74,6 +82,13 @@ class FaneditOrgConfig:
     connect_timeout: float = 5.0  # fail fast when the site is down
     user_agent: str = "Provider/1.0"
     max_candidates: int = 25
+    # The challenge solver's settings are named without the source prefix.
+    # URL e.g. http://localhost:8191/v1; empty = never use a solver.
+    flaresolverr_url: str = field(default="", metadata={"setting": "FLARESOLVERR_URL"})
+    # Seconds to wait for the solver to solve a page.
+    flaresolverr_timeout: float = field(default=90.0, metadata={"setting": "FLARESOLVERR_TIMEOUT"})
+    # Which service is at the URL: flaresolverr | byparr
+    solver: str = field(default="flaresolverr", metadata={"setting": "CHALLENGE_SOLVER"})
 
 
 class FaneditOrg:
@@ -93,8 +108,43 @@ class FaneditOrg:
 
     def __init__(self, config: FaneditOrgConfig | None = None, client: httpx.Client | None = None):
         self.config = config or FaneditOrgConfig()
-        self.client = client or httpx.Client()
         self._timeout = httpx.Timeout(self.config.timeout, connect=self.config.connect_timeout)
+        # Held for the life of the source, so connections and any clearance
+        # are reused by every request.
+        self.client = client or self._build_client()
+        self._redirected: TTLCache = TTLCache(maxsize=50, ttl_seconds=_REDIRECT_REUSE_SECONDS)
+
+    def _build_client(self) -> httpx.Client:
+        """A plain client, or with ``flaresolverr_url`` set, one that has the
+        chosen solver solve challenges from the site."""
+        solver = self.config.solver.strip().lower()
+        if solver not in _SOLVERS:
+            raise ConfigError(
+                f"CHALLENGE_SOLVER must be one of {', '.join(_SOLVERS)}, got {self.config.solver!r}"
+            )
+        if not self.config.flaresolverr_url:
+            return httpx.Client()
+        try:
+            # Imported here: httpx-clearway is only needed with a solver.
+            from app.client.clearance import build_clearance_transport
+        except ModuleNotFoundError as exc:
+            if exc.name != "httpx_clearway":
+                raise
+            raise ConfigError(
+                "FLARESOLVERR_URL is set but httpx-clearway isn't installed - see README."
+            ) from None
+        host = httpx.URL(self.base_url).host
+        try:
+            transport = build_clearance_transport(
+                [host, f"www.{host}"],
+                self.config.flaresolverr_url,
+                solver=solver,
+                timeout=self.config.flaresolverr_timeout,
+                connect_timeout=self.config.connect_timeout,
+            )
+        except ValueError as exc:
+            raise ConfigError(f"Invalid solver setting: {exc}") from None
+        return httpx.Client(transport=transport)
 
     # ------------------------------------------------------------------
     # SourceClient interface
@@ -133,7 +183,7 @@ class FaneditOrg:
             return None
 
         try:
-            detail = self._scrape_entry_detail(url)
+            detail = self._redirected.get(url) or self._scrape_entry_detail(url)
         except FaneditOrgError:
             raise
         except Exception as exc:  # noqa: BLE001 - a broken scrape shouldn't break the request
@@ -237,6 +287,10 @@ class FaneditOrg:
                 break
 
         results = list(deduped.values())
+        # The browser's copy of a page doesn't say where it was redirected to,
+        # so finding nothing in one mustn't be cached as "no results".
+        if not results and resp.extensions.get("clearance") == "browser":
+            raise FaneditOrgError(f"fanedit.org search for {query!r} couldn't be read from the browser's page")
         logger.info("fanedit.org search for %r found %d candidate(s)", query, len(results))
         return results
 
@@ -350,6 +404,9 @@ class FaneditOrg:
 
         if detail is None or not detail.get("title"):
             return None
+
+        # This was the entry's own page: don't fetch it again for get_entry().
+        self._redirected.set(page_url, detail)
 
         candidate: dict[str, Any] = {"url": page_url, "title": detail["title"]}
         if detail.get("thumbnailUrl"):

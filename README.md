@@ -24,6 +24,7 @@ Written with the assistance of Claude Code (https://www.claude.com/product/claud
   - [Entry Content](#entry-content)
   - [Search](#search)
   - [FanEdit.org](#fanedit-org)
+  - [Challenge solver](#challenge-solver)
   - [Server](#server)
   - [Caching (search and entry)](#caching-search-and-entry)
 - [Changes](#changes)
@@ -35,6 +36,9 @@ We provide a docker image with the defaults already setup, for
 NAS devices). You can run it with docker-compose or docker.
 
 The default port is `32900` 
+
+**Browser checks:** if fanedit.org asks for one, the provider needs a FlareSolverr or Byparr Docker container to get
+past it - see [Challenge solver](#challenge-solver), including what the published image can't do yet.
 
 ### Setup container
 
@@ -128,9 +132,83 @@ All options are set via environment variables
   - default: all
 - `PROVIDER_USER_AGENT_URL` contact URL included in the user agent sent to fanedit.org (empty to leave it out)
   - default: https://github.com/circulon/fanedit-provider
+- `FLARESOLVERR_URL`, `CHALLENGE_SOLVER`, `FLARESOLVERR_TIMEOUT` - see [Challenge solver](#challenge-solver)
 
-If the log reports a Cloudflare challenge, fanedit.org is asking for a browser check that the provider can't complete,
+If the log reports a Cloudflare challenge, fanedit.org's browser check wasn't passed,
 and requests return `503`. The Ray ID in the log message identifies the blocked request to the site's operators.
+
+### Challenge solver
+
+fanedit.org can answer with a Cloudflare browser check. To get past one the provider needs a separate solver service
+running in Docker: [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) or
+[Byparr](https://github.com/ThePhaseless/Byparr). Without a solver, challenged requests return `503`.
+
+Use a solver only if you are allowed to access fanedit.org this way, and follow the site's terms.
+
+- `FLARESOLVERR_URL` the solver's address, for either service, e.g. `http://localhost:8191/v1`
+  - default: empty (no solver)
+- `CHALLENGE_SOLVER` which service is at that address: `flaresolverr` or `byparr`
+  - default: flaresolverr
+- `FLARESOLVERR_TIMEOUT` seconds to wait for a page to be solved, for either service
+  - default: 90
+
+#### 1. Run one solver container
+
+**FlareSolverr**
+
+```sh
+docker run -d --name flaresolverr -p 127.0.0.1:8191:8191 --restart unless-stopped ghcr.io/flaresolverr/flaresolverr:latest
+```
+
+Check it: `curl http://localhost:8191/health`
+
+**Byparr**
+
+```sh
+docker run -d --name byparr -p 127.0.0.1:8191:8191 --shm-size=1g --restart unless-stopped ghcr.io/thephaseless/byparr:latest
+```
+
+Check it: `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8191/openapi.json`
+
+Both use port `8191`. To run both, publish one on another port, e.g. `-p 127.0.0.1:8192:8191`.
+Neither has an access token, so don't expose them to the internet.
+
+**Using docker compose** (use `byparr` the same way, adding `shm_size: 1g`)
+
+```yaml
+services:
+    flaresolverr:
+        image: ghcr.io/flaresolverr/flaresolverr:latest
+        ports:
+            - "127.0.0.1:8191:8191"
+        restart: unless-stopped
+```
+
+#### 2. Install httpx-clearway
+
+The provider talks to the solver with the httpx-clearway package. It isn't published yet and **isn't in the provider's
+Docker image**, so for now run the provider from source and install it from a local copy, with the `curl` extra:
+
+```sh
+pip install -e "/path/to/httpx-clearway[curl]"
+```
+
+#### 3. Point the provider at the solver
+
+```sh
+FLARESOLVERR_URL=http://localhost:8191/v1 CHALLENGE_SOLVER=flaresolverr python run.py
+```
+
+#### How it behaves
+
+Requests go to fanedit.org as usual. When one is challenged, the solver visits the page once and its cookies and
+user agent are reused for later requests.
+
+- Without the `curl` extra the site may refuse the reused cookies, as they come from a different kind of client
+- Requests that arrive during a solve wait for it
+- If a solve doesn't get past the challenge, no other is tried for 5 minutes
+- After a `429` with `Retry-After`, requests wait until that time has passed
+- Each worker process keeps its own cookies
 
 ### Server
 
