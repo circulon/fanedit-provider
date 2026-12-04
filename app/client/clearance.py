@@ -13,12 +13,18 @@ from collections.abc import Iterable
 
 import httpx
 from httpx_clearway import ByparrConfig, FlareSolverrConfig
-from httpx_clearway.exceptions import ClearwayError
+from httpx_clearway.exceptions import ClearwayError, ResolverError
 from httpx_clearway.resolvers.clearance import ClearanceTransport
 
 # Marks the browser's copy of a page as UTF-8 for lxml, which is given bytes
 # and so ignores the response's charset.
 _UTF8_BOM = b"\xef\xbb\xbf"
+
+# Added to a solver failure, which names httpx-clearway's settings, not these.
+_SOLVER_HINT = (
+    "Solver settings: FLARESOLVERR_URL, CHALLENGE_SOLVER, FLARESOLVERR_TIMEOUT "
+    "(see Troubleshooting in the README)"
+)
 
 _SOLVER_CONFIGS = {"flaresolverr": FlareSolverrConfig, "byparr": ByparrConfig}
 
@@ -35,6 +41,8 @@ class FanEditClearanceTransport(ClearanceTransport):
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         try:
             response = super().handle_request(request)
+        except ResolverError as exc:
+            raise ClearanceError(f"{exc}. {_SOLVER_HINT}", request=request) from exc
         except ClearwayError as exc:
             raise ClearanceError(str(exc), request=request) from exc
         if response.extensions.get("clearance") != "browser":

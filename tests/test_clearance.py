@@ -144,6 +144,14 @@ def test_failed_solve_is_a_source_error_and_is_not_retried_at_once():
     assert len(solver.commands) == 1
 
 
+def test_unreachable_solver_error_names_the_settings():
+    def solver(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    with pytest.raises(FaneditOrgError, match="refused.*FLARESOLVERR_URL, CHALLENGE_SOLVER"):
+        _source(Site(), solver).get_entry(RATING_KEY)
+
+
 def test_long_rate_limit_is_a_source_error():
     def site(request):
         return httpx.Response(429, headers={"retry-after": "3600"})
