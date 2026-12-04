@@ -28,3 +28,6 @@ class Config(BaseConfig):
 
 class TestConfig(BaseTestConfig, Config):
     """Config with env overrides disabled."""
+
+    # No solver: its transport would bypass the mocks and reach the real site.
+    FLARESOLVERR_URL = ""

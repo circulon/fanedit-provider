@@ -32,6 +32,7 @@ import httpx
 from lxml import html as lxml_html
 
 from app.client.base import ImageEntry, PersonEntry, RatingEntry, SourceMetadata, SourceUnavailableError
+from app.client.clearance import build_clearance_transport
 from app.helper.config_base import ConfigError
 from app.schema.plex import MetadataType
 from app.util.scoring import title_match_score
@@ -84,7 +85,7 @@ class FaneditOrgConfig:
     max_candidates: int = 25
     # The challenge solver's settings are named without the source prefix.
     # URL e.g. http://localhost:8191/v1; empty = never use a solver.
-    flaresolverr_url: str = field(default="", metadata={"setting": "FLARESOLVERR_URL"})
+    flaresolverr_url: str = field(default="http://localhost:8191/v1", metadata={"setting": "FLARESOLVERR_URL"})
     # Seconds to wait for the solver to solve a page.
     flaresolverr_timeout: float = field(default=90.0, metadata={"setting": "FLARESOLVERR_TIMEOUT"})
     # Which service is at the URL: flaresolverr | byparr
@@ -124,15 +125,6 @@ class FaneditOrg:
             )
         if not self.config.flaresolverr_url:
             return httpx.Client()
-        try:
-            # Imported here: httpx-clearway is only needed with a solver.
-            from app.client.clearance import build_clearance_transport
-        except ModuleNotFoundError as exc:
-            if exc.name != "httpx_clearway":
-                raise
-            raise ConfigError(
-                "FLARESOLVERR_URL is set but httpx-clearway isn't installed - see README."
-            ) from None
         host = httpx.URL(self.base_url).host
         try:
             transport = build_clearance_transport(

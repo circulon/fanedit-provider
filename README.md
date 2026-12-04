@@ -8,50 +8,60 @@
 
 A Plex-compatible Custom Metadata Provider for FanEdit movies using the FanEdit.org Database (IFDB).
 
-Based on the template 
-(https://github.com/circulon/plex-metadata-provider)
+Based on the template [plex-metadata-provider](https://github.com/circulon/plex-metadata-provider).
 
-Written with the assistance of Claude Code (https://www.claude.com/product/claude-code)
+**A note about browser checks:** fanedit.org has recently increased its security against bots and scrapers. If you see
+Cloudflare challenge or `403 Forbidden` warnings in the provider logs, you will need a FlareSolverr or Byparr service to
+get past them - see [Challenge solver](#challenge-solver).
 
 ## Table of Contents
 
 - [Quickstart](#quickstart)
-  - [Setup container](#setup-container)
-    - [Optional: Container icon](#optional-container-icon)
-  - [Add a Custom FanEdit Agent to Plex](#add-a-custom-fanedit-agent-to-plex)
-  - [Add or update a Library](#add-or-update-a-library)
+  - [1. Start the provider](#1-start-the-provider)
+    - [Docker CLI](#docker-cli)
+    - [Docker Compose](#docker-compose)
+    - [From source](#from-source)
+    - [Check it is running](#check-it-is-running)
+  - [2. Add the provider and agent to Plex](#2-add-the-provider-and-agent-to-plex)
+  - [3. Add or update a library](#3-add-or-update-a-library)
+- [Matching your movies](#matching-your-movies)
 - [Options](#options)
-  - [Entry Content](#entry-content)
+  - [Entry content](#entry-content)
   - [Search](#search)
-  - [FanEdit.org](#fanedit-org)
+  - [FanEdit.org](#faneditorg)
   - [Challenge solver](#challenge-solver)
-  - [Server](#server)
+  - [Server and logging](#server-and-logging)
   - [Caching (search and entry)](#caching-search-and-entry)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
 - [Changes](#changes)
 
 ## Quickstart
 
-We provide a docker image with the defaults already setup, for
-`linux/amd64` and `linux/arm64` (e.g. Raspberry Pi 4/5 on a 64-bit OS, ARM
-NAS devices). You can run it with docker-compose or docker.
+There are three steps: start the provider, add it to Plex, then select it in a library.
 
-The default port is `32900` 
+### 1. Start the provider
 
-**Browser checks:** if fanedit.org asks for one, the provider needs a FlareSolverr or Byparr Docker container to get
-past it - see [Challenge solver](#challenge-solver), including what the published image can't do yet.
+Use the Docker image (recommended) or run it [from source](#from-source). The image has the defaults already set up and
+is built for `linux/amd64` and `linux/arm64` (e.g. Raspberry Pi 4/5 on a 64-bit OS, ARM NAS devices).
 
-### Setup container
+The default port is `32900`.
 
-**Using docker**
+#### Docker CLI
 
 ```sh
 docker run -d \
     -p 32900:32900 \
     --name fanedit-provider \
+    --restart unless-stopped \
     circulon/fanedit-provider
 ```
 
-**Using docker compose**
+Add `-e NAME=value` for each [option](#options) you want to change.
+
+#### Docker Compose
+
+Save this as `docker-compose.yml`:
 
 ```yaml
 services:
@@ -62,97 +72,186 @@ services:
         restart: unless-stopped
 ```
 
-#### Optional: Container icon
+then start it:
 
-The image includes an `org.opencontainers.image.icon` label pointing to a logo, for use in Docker management GUIs that support reading it (e.g. Unraid, Portainer, dashboard tools):
+```sh
+docker compose up -d
+```
 
-`https://raw.githubusercontent.com/circulon/fanedit-provider/master/provider-logo.png`
+Add an `environment:` section to change any [option](#options). To include a challenge solver, use the compose file in
+[Challenge solver](#2-point-the-provider-at-the-solver).
 
-### Add a Custom FanEdit Agent to Plex
+To update to the latest image:
 
-Each PMS manages it's own set of Metadata Providers and Agents.
-This Provider can be used by multiple PMS instances without issue
+```sh
+docker compose pull && docker compose up -d
+```
 
-- Open Plex settings
-- Navigate to `<server name>` -> `Metadata Agents`
+The image carries an `org.opencontainers.image.icon` label for Docker management GUIs that read it (e.g. Unraid,
+Portainer, dashboard tools), pointing to
+`https://raw.githubusercontent.com/circulon/fanedit-provider/master/provider-logo.png`.
 
-**Add the Provider**
-- Click `Add Provider` In the `Metadata Providers` section
-- Enter `http://<host_ip>:32900` in the dialog and hit `Save`
-  - depending on your setup the `host_ip` maybe `127.0.0.1` or something else
-- You should see `FanEdit Movies` listed in the Metadata Providers
+#### From source
 
-**Add the Agent**
-- On the same page scroll down to the `Metadata Agents` section
-- Click `Add Agent`
-- Name your agent eg `Fanedit Movies`
-- Select `FanEdit Movies` as the Primary provider
-- Optional but recommended additional providers 
-  - Add `Plex NFO Movie` 
-    - A fallback to provide extra details from `.nfo` files
-  - Add `Plex Local Media` 
-    - To use local assets for posters etc
-- Click `Save`
+Use this to run without Docker, e.g. in a Proxmox VM or LXC container. You need Python 3.11 or newer and git.
 
-### Add or update a Library 
-- In the specific Library's Management dialog `Advanced` section
-  - Select `FanEdit Movies` as the agent
-  - Click `Save` or `Add` depending
-- You may need to rescan the library or `Refresh All Metadata`
+1. Clone the repository
+
+   ```sh
+   git clone https://github.com/circulon/fanedit-provider.git
+   cd fanedit-provider
+   ```
+
+2. Create and activate a virtual environment (recommended)
+
+   ```sh
+   python3 -m venv .venv
+   source .venv/bin/activate
+   ```
+
+   On Windows, activate it with `.venv\Scripts\activate`.
+
+3. Install the requirements
+
+   ```sh
+   pip install -r requirements.txt
+   ```
+
+4. Create your `.env` file and edit it as needed (see [Options](#options))
+
+   ```sh
+   cp .env.example .env
+   ```
+
+5. Start the provider
+
+   ```sh
+   python run.py
+   ```
+
+`python run.py` uses Flask's development server. For an always-on install on Linux or macOS, start it with gunicorn
+instead (installed with the requirements, and what the Docker image uses):
+
+```sh
+gunicorn wsgi:app
+```
+
+Neither command restarts the provider after a crash or reboot, so run it under a process manager such as systemd if you
+need that.
+
+To build and run your own Docker image from the clone instead, use the included compose file:
+
+```sh
+docker compose up -d --build
+```
+
+#### Check it is running
+
+```sh
+curl http://localhost:32900/health
+```
+
+It should answer `{"status":"ok"}`.
+
+### 2. Add the provider and agent to Plex
+
+Each Plex Media Server (PMS) manages its own Metadata Providers and Agents. One running provider can serve several PMS
+instances.
+
+In Plex, open **Settings**, then `<server name>` -> **Metadata Agents**.
+
+**Add the provider**
+
+1. In the **Metadata Providers** section, click **Add Provider**
+2. Enter `http://<host_ip>:32900` and click **Save**
+   - `<host_ip>` is the address of the machine running the provider, as seen from PMS
+   - `127.0.0.1` only works when both run directly on the same machine. If PMS runs in Docker, use the host's LAN
+     address
+3. `FanEdit Movies` should now be listed under Metadata Providers
+
+**Add the agent**
+
+1. On the same page, in the **Metadata Agents** section, click **Add Agent**
+2. Name your agent, e.g. `Fanedit Movies`
+3. Select `FanEdit Movies` as the primary provider
+4. Optional but recommended additional providers:
+   - `Plex NFO Movie` - a fallback for extra details from `.nfo` files
+   - `Plex Local Media` - use local files for posters etc.
+5. Click **Save**
+
+### 3. Add or update a library
+
+1. Add a new movie library, or edit an existing one
+2. In the **Advanced** section, select your new agent (e.g. `Fanedit Movies`)
+3. Click **Add Library** or **Save**
+4. For an existing library, run **Refresh All Metadata** (or rescan) to pick up the new data
 
 Enjoy your content!
 
+## Matching your movies
+
+The provider searches fanedit.org by title, so name each movie as it is titled on
+[fanedit.org](https://fanedit.org).
+
+- A movie is matched automatically only when exactly one result is a close enough match
+- If it isn't matched, or is matched wrongly, use **Fix Match** (or **Match**) on the movie in Plex and pick from the
+  list
+- The matching thresholds can be changed - see [Search](#search)
+
 ## Options
 
-All options are set via environment variables
+All options are environment variables. Set them with:
 
-### Entry Content
+- Docker CLI: `-e NAME=value`
+- Docker Compose: the service's `environment:` section
+- From source: your `.env` file, or the shell environment (which takes priority over `.env`)
 
-- `INCLUDE_EXTRA_IN_SUMMARY` : true|false - default true
-  - Include `changes` in the summary 
+Restart the provider after a change. For true/false options, `true`, `1`, `yes` or `on` mean true.
+
+### Entry content
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `INCLUDE_EXTRA_IN_SUMMARY` | `true` | Add the fanedit's list of changes to the summary |
 
 ### Search
 
-- Matching thresholds (0-100)
-  - `MINIMUM_EXACT_SCORE` minimum score for automatic (non-manual) matching.
-    - a title is matched automatically only when exactly one result scores at or above this
-    - if none (or more than one) do, nothing is matched
-  - `MINIMUM_MANUAL_SCORE` minimum threshold for manual "fix match" searches
-      - only titles scoring at or above this threshold are listed in the `match` or `fix_match` dialog
+Thresholds are title match scores from 0 to 100.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `MINIMUM_EXACT_SCORE` | `90` | Score needed for an automatic match. Nothing is matched if no result, or more than one, reaches it |
+| `MINIMUM_MANUAL_SCORE` | `70` | Score needed to be listed in the **Fix Match** / **Match** dialog |
 
 ### FanEdit.org
 
-- `FANEDIT_ORG_TIMEOUT` seconds to wait for fanedit.org to respond
-  - default: 25
-- `FANEDIT_ORG_CONNECT_TIMEOUT` seconds to wait for a connection (fails fast when the site is down)
-  - default: 5
-- `FANEDIT_ORG_MAX_CANDIDATES` maximum search results considered per search
-  - default: 25
-- `FANEDIT_ORG_MATCH_TYPE` fanedit.org keyword match mode: `all`, `any` or `exact`
-  - default: all
-- `PROVIDER_USER_AGENT_URL` contact URL included in the user agent sent to fanedit.org (empty to leave it out)
-  - default: https://github.com/circulon/fanedit-provider
-- `FLARESOLVERR_URL`, `CHALLENGE_SOLVER`, `FLARESOLVERR_TIMEOUT` - see [Challenge solver](#challenge-solver)
-
-If the log reports a Cloudflare challenge, fanedit.org's browser check wasn't passed,
-and requests return `503`. The Ray ID in the log message identifies the blocked request to the site's operators.
+| Variable | Default | Description |
+| --- | --- | --- |
+| `FANEDIT_ORG_TIMEOUT` | `25` | Seconds to wait for fanedit.org to respond |
+| `FANEDIT_ORG_CONNECT_TIMEOUT` | `5` | Seconds to wait for a connection (fails fast when the site is down) |
+| `FANEDIT_ORG_MAX_CANDIDATES` | `25` | Maximum results considered per search |
+| `FANEDIT_ORG_MATCH_TYPE` | `all` | fanedit.org keyword match mode: `all`, `any` or `exact` |
+| `PROVIDER_USER_AGENT_URL` | this repository's URL | Contact URL in the user agent sent to fanedit.org (empty to leave it out) |
 
 ### Challenge solver
 
-fanedit.org can answer with a Cloudflare browser check. To get past one the provider needs a separate solver service
-running in Docker: [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) or
-[Byparr](https://github.com/ThePhaseless/Byparr). Without a solver, challenged requests return `503`.
+fanedit.org can answer requests with a Cloudflare browser check. To get past it the provider needs a separate solver
+service, [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) or
+[Byparr](https://github.com/ThePhaseless/Byparr), running in Docker or locally. Without one, challenged requests fail
+and no metadata can be gathered for them.
 
-Use a solver only if you are allowed to access fanedit.org this way, and follow the site's terms.
+| Variable | Default | Description |
+| --- | --- | --- |
+| `FLARESOLVERR_URL` | `http://localhost:8191/v1` | The solver's address, for either service. Empty = never use a solver |
+| `CHALLENGE_SOLVER` | `flaresolverr` | Which service is at that address: `flaresolverr` or `byparr` |
+| `FLARESOLVERR_TIMEOUT` | `90` | Seconds to wait for a page to be solved, for either service |
 
-- `FLARESOLVERR_URL` the solver's address, for either service, e.g. `http://localhost:8191/v1`
-  - default: empty (no solver)
-- `CHALLENGE_SOLVER` which service is at that address: `flaresolverr` or `byparr`
-  - default: flaresolverr
-- `FLARESOLVERR_TIMEOUT` seconds to wait for a page to be solved, for either service
-  - default: 90
+The solver is only contacted when a request is challenged.
 
-#### 1. Run one solver container
+#### 1. Run one solver
+
+If you run the provider with Docker Compose, skip to [step 2](#2-point-the-provider-at-the-solver): its compose file
+starts the solver too.
 
 **FlareSolverr**
 
@@ -173,66 +272,112 @@ Check it: `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8191/openap
 Both use port `8191`. To run both, publish one on another port, e.g. `-p 127.0.0.1:8192:8191`.
 Neither has an access token, so don't expose them to the internet.
 
-**Using docker compose** (use `byparr` the same way, adding `shm_size: 1g`)
+#### 2. Point the provider at the solver
+
+**Provider running from source**, with the solver on the same machine: the defaults already point at FlareSolverr. For
+Byparr, set this in `.env`:
+
+```sh
+CHALLENGE_SOLVER=byparr
+```
+
+**Provider running in Docker:** `localhost` is the provider's own container, so run both in one compose file and use the
+solver's service name:
 
 ```yaml
 services:
+    fanedit-provider:
+        image: circulon/fanedit-provider
+        ports:
+            - "32900:32900"
+        environment:
+            FLARESOLVERR_URL: http://flaresolverr:8191/v1
+            CHALLENGE_SOLVER: flaresolverr
+        restart: unless-stopped
     flaresolverr:
         image: ghcr.io/flaresolverr/flaresolverr:latest
-        ports:
-            - "127.0.0.1:8191:8191"
         restart: unless-stopped
 ```
 
-#### 2. Install httpx-clearway
+For Byparr, replace the `flaresolverr` service with:
 
-The provider talks to the solver with the httpx-clearway package. It isn't published yet and **isn't in the provider's
-Docker image**, so for now run the provider from source and install it from a local copy, with the `curl` extra:
-
-```sh
-pip install -e "/path/to/httpx-clearway[curl]"
+```yaml
+    byparr:
+        image: ghcr.io/thephaseless/byparr:latest
+        shm_size: 1g
+        restart: unless-stopped
 ```
 
-#### 3. Point the provider at the solver
+and set `FLARESOLVERR_URL: http://byparr:8191/v1` and `CHALLENGE_SOLVER: byparr`.
 
-```sh
-FLARESOLVERR_URL=http://localhost:8191/v1 CHALLENGE_SOLVER=flaresolverr python run.py
-```
+The provider talks to the solver with [httpx-clearway](https://github.com/circulon/httpx-clearway), which is installed
+with the other requirements.
 
 #### How it behaves
 
 Requests go to fanedit.org as usual. When one is challenged, the solver visits the page once and its cookies and
 user agent are reused for later requests.
 
-- Without the `curl` extra the site may refuse the reused cookies, as they come from a different kind of client
+- Reused cookies are sent with [curl_cffi](https://github.com/lexiforest/curl_cffi), imitating the solver's browser
 - Requests that arrive during a solve wait for it
 - If a solve doesn't get past the challenge, no other is tried for 5 minutes
 - After a `429` with `Retry-After`, requests wait until that time has passed
 - Each worker process keeps its own cookies
 
-### Server
+### Server and logging
 
-- `PORT` port to listen on
-  - default: 32900
-- `WORKERS` number of worker processes (each keeps its own cache)
-  - default: 2
-- `THREADS` request threads per worker
-  - default: 4
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `32900` | Port to listen on. In Docker, change the port mapping to match, e.g. `-e PORT=8080 -p 8080:8080` |
+| `WORKERS` | `2` | Worker processes (gunicorn and Docker only) |
+| `THREADS` | `4` | Request threads per worker (gunicorn and Docker only) |
+| `LOG_LEVEL` | `INFO` | e.g. `DEBUG`, `INFO`, `WARNING` |
+| `DEBUG` | `false` | Flask debug mode, `python run.py` only. Leave off: the debugger lets anyone who can reach it run code |
 
 ### Caching (search and entry)
 
-Internal caching is used to reduce hits on upstream sources. The caches are per worker process.
+Results are cached to reduce requests to fanedit.org. The caches are per worker process.
 
-- `ENTRY_CACHE_TTL_SECONDS` number of seconds entries are cached for
-  - default: 60
-- `ENTRY_CACHE_MAX_SIZE` number of entries to hold
-  - default: 200
-- `SEARCH_CACHE_TTL_SECONDS` number of seconds search results are cached for
-  - default: 60
-- `SEARCH_CACHE_MAX_SIZE` number of searches to hold
-  - default: 100
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ENTRY_CACHE_TTL_SECONDS` | `60` | Seconds entries are cached for |
+| `ENTRY_CACHE_MAX_SIZE` | `200` | Number of entries held |
+| `SEARCH_CACHE_TTL_SECONDS` | `60` | Seconds search results are cached for |
+| `SEARCH_CACHE_MAX_SIZE` | `100` | Number of searches held |
+
+## Troubleshooting
+
+Check the provider's log first: `docker logs fanedit-provider` (with Compose, `docker compose logs fanedit-provider`),
+or the terminal when running from source. Set `LOG_LEVEL=DEBUG` for more detail.
+
+| Problem | What to check |
+| --- | --- |
+| Plex can't add the provider | The provider is [running](#check-it-is-running), and the address and port are reachable from PMS |
+| Log shows a Cloudflare challenge or `403 Forbidden` | Set up a [challenge solver](#challenge-solver) |
+| A solver is running but requests still fail | `FLARESOLVERR_URL` is reachable from the provider and `CHALLENGE_SOLVER` names the right service. After a failed solve, none is tried again for 5 minutes |
+| `503` responses | fanedit.org is down, erroring or blocking the request. These aren't cached, so try again later |
+| A movie isn't matched | See [Matching your movies](#matching-your-movies). The log lists each result's score |
+| The provider stops at startup with `ConfigError` | An option has an invalid value; the message names it |
+
+## Development
+
+```sh
+pip install -r requirements-dev.txt
+pytest
+```
 
 ## Changes
+
+### Unreleased
+- fanedit.org browser checks can be solved by a FlareSolverr or Byparr service
+- New options: `FLARESOLVERR_URL`, `CHALLENGE_SOLVER`, `FLARESOLVERR_TIMEOUT`, `PROVIDER_USER_AGENT_URL`
+- Cloudflare challenges are logged as such, with the HTTP status and Ray ID
+- The user agent sent to fanedit.org now includes a contact URL
+- Only fanedit.org is ever requested: other ratingKeys and off-site redirects are refused
+- Fixed the fallback search finding no results
+- A search that redirects to a single entry no longer fetches that page twice
+- Added `httpx-clearway` and updated `gunicorn` to 27.0
+- Reorganised the README, with fuller setup steps and troubleshooting
 
 ### 1.2.0
 - Docker images now built for `linux/arm64` as well as `linux/amd64`

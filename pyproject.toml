@@ -3,6 +3,9 @@ name = "fanedit-provider"
 version = "1.2.0"
 description = "Plex Metadata Provider for FanEdit movies"
 requires-python = ">=3.11"
+dependencies = [
+    "httpx-clearway[curl]~=0.1",
+]
 
 [tool.docker]
 image = "circulon/fanedit-provider"

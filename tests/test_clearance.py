@@ -1,7 +1,6 @@
 """
 Challenge solving through ClearanceTransport, with a mock site and a mock
-FlareSolverr/Byparr service (nothing here contacts fanedit.org). Skipped if
-httpx-clearway isn't installed.
+FlareSolverr/Byparr service (nothing here contacts fanedit.org).
 """
 import json
 
@@ -10,6 +9,7 @@ import pytest
 import respx
 
 from app import create_app
+from app.client.clearance import FanEditClearanceTransport, build_clearance_transport
 from app.client.source.movie.fanedit_org import (
     FaneditOrg,
     FaneditOrgConfig,
@@ -23,13 +23,6 @@ from tests.test_fanedit_org import (
     DETAIL_URL,
     RATING_KEY,
     SEARCH_RESULTS_HTML,
-)
-
-pytest.importorskip("httpx_clearway")
-
-from app.client.clearance import (  # noqa: E402
-    FanEditClearanceTransport,
-    build_clearance_transport,
 )
 
 SERVICE_URL = "http://flaresolverr.test:8191/v1"
@@ -224,8 +217,14 @@ def test_solver_env_vars_reach_the_source(monkeypatch):
     assert "FANEDIT_ORG_FLARESOLVERR_URL" not in create_app(TestConfig).config
 
 
-def test_no_url_means_a_plain_client():
-    assert not isinstance(FaneditOrg().client._transport, FanEditClearanceTransport)
+def test_empty_url_means_a_plain_client():
+    source = FaneditOrg(FaneditOrgConfig(flaresolverr_url=""))
+    assert not isinstance(source.client._transport, FanEditClearanceTransport)
+
+
+def test_a_local_solver_is_the_default():
+    assert FaneditOrgConfig().flaresolverr_url == "http://localhost:8191/v1"
+    assert isinstance(FaneditOrg().client._transport, FanEditClearanceTransport)
 
 
 def test_invalid_service_url_stops_startup():
@@ -234,7 +233,7 @@ def test_invalid_service_url_stops_startup():
 
 
 def test_single_result_redirect_is_not_fetched_twice():
-    source = FaneditOrg()
+    source = FaneditOrg(FaneditOrgConfig(flaresolverr_url=""))
     with respx.mock as mock:
         mock.get(url__startswith="https://fanedit.org/fanedit-search/").mock(
             return_value=httpx.Response(302, headers={"location": DETAIL_URL})

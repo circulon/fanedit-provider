@@ -1,6 +1,7 @@
 Flask~=3.1
-gunicorn~=26.2
+gunicorn~=27.0.0
 httpx~=0.28
+httpx-clearway[curl]~=0.1
 rapidfuzz~=3.14
 python-dotenv~=1.2
 lxml~=6.1
