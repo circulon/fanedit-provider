@@ -10,9 +10,9 @@ A Plex-compatible Custom Metadata Provider for FanEdit movies using the FanEdit.
 
 Based on the template [plex-metadata-provider](https://github.com/circulon/plex-metadata-provider).
 
-**A note about browser checks:** fanedit.org has recently increased its security against bots and scrapers. If you see
-Cloudflare challenge or `403 Forbidden` warnings in the provider logs, you will need a FlareSolverr or Byparr service to
-get past them - see [Challenge solver](#challenge-solver).
+**A note about browser checks:** fanedit.org has increased its security against bots and scrapers. If you see
+Cloudflare challenge or `403 Forbidden` warnings in the provider logs, the provider will need a FlareSolverr or Byparr service (container) to
+get past them. This provider automatically routes challenge requests to the solver service. The FlareSolverr is enabled by default but you will need to make it available for the provider to use it - see [Challenge solver](#challenge-solver) section for setup details.
 
 ## Table of Contents
 
@@ -355,9 +355,29 @@ or the terminal when running from source. Set `LOG_LEVEL=DEBUG` for more detail.
 | Plex can't add the provider | The provider is [running](#check-it-is-running), and the address and port are reachable from PMS |
 | Log shows a Cloudflare challenge or `403 Forbidden` | Set up a [challenge solver](#challenge-solver) |
 | A solver is running but requests still fail | `FLARESOLVERR_URL` is reachable from the provider and `CHALLENGE_SOLVER` names the right service. After a failed solve, none is tried again for 5 minutes |
+| Log says `Cannot connect to FlareSolverr` (or Byparr), `No reply in time` or `Check that service_url` | See [The solver can't be reached](#the-solver-cant-be-reached) |
 | `503` responses | fanedit.org is down, erroring or blocking the request. These aren't cached, so try again later |
 | A movie isn't matched | See [Matching your movies](#matching-your-movies). The log lists each result's score |
 | The provider stops at startup with `ConfigError` | An option has an invalid value; the message names it |
+
+### The solver can't be reached
+
+The solver is a separate service: it isn't installed with the provider, so [run one](#1-run-one-solver) first. When the
+provider needs it and can't use it, the log says why, for example:
+
+```
+Upstream source unavailable for ...: fanedit.org search request failed for ...: FlareSolverr could not solve fanedit.org: ConnectError: ... Cannot connect to FlareSolverr at http://localhost:8191/v1: check that it is installed and running, ...
+```
+
+To fix it:
+
+1. Check the solver is running: `curl http://localhost:8191/health` for FlareSolverr, or
+   `curl http://localhost:8191/openapi.json` for Byparr.
+2. Set `FLARESOLVERR_URL` to the full address, including `/v1`. From a provider running in Docker, `localhost` is the
+   provider's own container: use the solver's service or container name, such as `http://flaresolverr:8191/v1`.
+3. Set `CHALLENGE_SOLVER` to match the service at that address.
+4. Restart the provider if you changed a setting. If you only started the solver, it is tried again after 5 minutes (or
+   at once after a restart); until then the log only reports the Cloudflare challenge.
 
 ## Development
 
@@ -371,6 +391,7 @@ pytest
 ### Unreleased
 - fanedit.org browser checks can be solved by a FlareSolverr or Byparr service
 - New options: `FLARESOLVERR_URL`, `CHALLENGE_SOLVER`, `FLARESOLVERR_TIMEOUT`, `PROVIDER_USER_AGENT_URL`
+- A solver that can't be used is logged with the settings to check
 - Cloudflare challenges are logged as such, with the HTTP status and Ray ID
 - The user agent sent to fanedit.org now includes a contact URL
 - Only fanedit.org is ever requested: other ratingKeys and off-site redirects are refused
