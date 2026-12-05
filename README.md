@@ -10,20 +10,22 @@ A Plex-compatible Custom Metadata Provider for FanEdit movies using the FanEdit.
 
 Based on the template [plex-metadata-provider](https://github.com/circulon/plex-metadata-provider).
 
-**A note about browser checks:** fanedit.org has increased its security against bots and scrapers. If you see
-Cloudflare challenge or `403 Forbidden` warnings in the provider logs, the provider will need a FlareSolverr or Byparr service (container) to
-get past them. This provider automatically routes challenge requests to the solver service. The FlareSolverr is enabled by default but you will need to make it available for the provider to use it - see [Challenge solver](#challenge-solver) section for setup details.
+**You also need a challenge solver:** fanedit.org uses Cloudflare browser checks to block bots and scrapers, so the
+provider needs a [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) (or
+[Byparr](https://github.com/ThePhaseless/Byparr)) service to get past them. The [Quickstart](#quickstart) sets both up;
+with Docker Compose it is one file and one command.
 
 ## Table of Contents
 
 - [Quickstart](#quickstart)
-  - [1. Start the provider](#1-start-the-provider)
-    - [Docker CLI](#docker-cli)
+  - [1. Start the challenge solver](#1-start-the-challenge-solver)
+  - [2. Start the provider](#2-start-the-provider)
     - [Docker Compose](#docker-compose)
+    - [Docker CLI](#docker-cli)
     - [From source](#from-source)
     - [Check it is running](#check-it-is-running)
-  - [2. Add the provider and agent to Plex](#2-add-the-provider-and-agent-to-plex)
-  - [3. Add or update a library](#3-add-or-update-a-library)
+  - [3. Add the provider and agent to Plex](#3-add-the-provider-and-agent-to-plex)
+  - [4. Add or update a library](#4-add-or-update-a-library)
 - [Matching your movies](#matching-your-movies)
 - [Options](#options)
   - [Entry content](#entry-content)
@@ -38,30 +40,48 @@ get past them. This provider automatically routes challenge requests to the solv
 
 ## Quickstart
 
-There are three steps: start the provider, add it to Plex, then select it in a library.
+Start the challenge solver, start the provider, add it to Plex, then select it in a library.
 
-### 1. Start the provider
+**Easiest:** with [Docker Compose](#docker-compose), steps 1 and 2 are one file and one command.
 
-Use the Docker image (recommended) or run it [from source](#from-source). The image has the defaults already set up and
-is built for `linux/amd64` and `linux/arm64` (e.g. Raspberry Pi 4/5 on a 64-bit OS, ARM NAS devices).
+### 1. Start the challenge solver
+
+**Using Docker Compose?** Skip to [Docker Compose](#docker-compose): its file starts the solver too.
+
+For the Docker CLI or running from source, start FlareSolverr with Docker:
+
+> **Already run a solver for other containers?** Don't start another, and skip the `fanedit` network: it is optional.
+> See [Docker CLI](#docker-cli) for pointing the provider at your solver.
+
+```sh
+docker network create fanedit
+docker run -d --name flaresolverr --network fanedit -p 127.0.0.1:8191:8191 --restart unless-stopped ghcr.io/flaresolverr/flaresolverr:latest
+```
+
+Check it (it can take a few seconds to start):
+
+```sh
+curl http://localhost:8191/health
+```
+
+It has no access token, so don't expose it to the internet. To use Byparr instead, or a solver you already run, see
+[Challenge solver](#challenge-solver). To run FlareSolverr without Docker, follow
+[its install instructions](https://github.com/FlareSolverr/FlareSolverr#installation).
+
+### 2. Start the provider
+
+Use the Docker image (recommended) or run it [from source](#from-source). The image is built for `linux/amd64` and
+`linux/arm64` (e.g. Raspberry Pi 4/5 on a 64-bit OS, ARM NAS devices).
 
 The default port is `32900`.
 
-#### Docker CLI
-
-```sh
-docker run -d \
-    -p 32900:32900 \
-    --name fanedit-provider \
-    --restart unless-stopped \
-    circulon/fanedit-provider
-```
-
-Add `-e NAME=value` for each [option](#options) you want to change.
-
 #### Docker Compose
 
-Save this as `docker-compose.yml`:
+This starts the solver and the provider together. Save it as `docker-compose.yml`:
+
+> **Already run a solver for other containers?** The `fanedit` network isn't needed, and neither is the `flaresolverr`
+> service below: remove it, set `FLARESOLVERR_URL` to your solver's address, and make sure the provider can reach it
+> (e.g. by joining the solver's network).
 
 ```yaml
 services:
@@ -69,6 +89,11 @@ services:
         image: circulon/fanedit-provider
         ports:
             - "32900:32900"
+        environment:
+            FLARESOLVERR_URL: http://flaresolverr:8191/v1
+        restart: unless-stopped
+    flaresolverr:
+        image: ghcr.io/flaresolverr/flaresolverr:latest
         restart: unless-stopped
 ```
 
@@ -78,14 +103,33 @@ then start it:
 docker compose up -d
 ```
 
-Add an `environment:` section to change any [option](#options). To include a challenge solver, use the compose file in
-[Challenge solver](#2-point-the-provider-at-the-solver).
+Add any [option](#options) you want to change under `environment:`.
 
-To update to the latest image:
+To update to the latest images:
 
 ```sh
 docker compose pull && docker compose up -d
 ```
+
+#### Docker CLI
+
+[Start the solver](#1-start-the-challenge-solver) first, then:
+
+> **Already run a solver for other containers?** The `fanedit` network is optional. In the command below, set
+> `FLARESOLVERR_URL` to your solver's address, and either replace `fanedit` with the solver's network or, if its port
+> is published on the host's LAN address, leave out `--network` and use `http://<host_ip>:8191/v1`.
+
+```sh
+docker run -d \
+    -p 32900:32900 \
+    --name fanedit-provider \
+    --network fanedit \
+    -e FLARESOLVERR_URL=http://flaresolverr:8191/v1 \
+    --restart unless-stopped \
+    circulon/fanedit-provider
+```
+
+Add `-e NAME=value` for each [option](#options) you want to change.
 
 The image carries an `org.opencontainers.image.icon` label for Docker management GUIs that read it (e.g. Unraid,
 Portainer, dashboard tools), pointing to
@@ -93,7 +137,8 @@ Portainer, dashboard tools), pointing to
 
 #### From source
 
-Use this to run without Docker, e.g. in a Proxmox VM or LXC container. You need Python 3.11 or newer and git.
+Use this to run the provider without Docker, e.g. in a Proxmox VM or LXC container. You need Python 3.11 or newer, git
+and a [running solver](#1-start-the-challenge-solver). With the solver on the same machine, the default settings find it.
 
 1. Clone the repository
 
@@ -139,7 +184,8 @@ gunicorn wsgi:app
 Neither command restarts the provider after a crash or reboot, so run it under a process manager such as systemd if you
 need that.
 
-To build and run your own Docker image from the clone instead, use the included compose file:
+To build and run your own Docker image from the clone instead, use the included compose file, which starts FlareSolverr
+too (no need for step 1):
 
 ```sh
 docker compose up -d --build
@@ -153,7 +199,7 @@ curl http://localhost:32900/health
 
 It should answer `{"status":"ok"}`.
 
-### 2. Add the provider and agent to Plex
+### 3. Add the provider and agent to Plex
 
 Each Plex Media Server (PMS) manages its own Metadata Providers and Agents. One running provider can serve several PMS
 instances.
@@ -179,7 +225,7 @@ In Plex, open **Settings**, then `<server name>` -> **Metadata Agents**.
    - `Plex Local Media` - use local files for posters etc.
 5. Click **Save**
 
-### 3. Add or update a library
+### 4. Add or update a library
 
 1. Add a new movie library, or edit an existing one
 2. In the **Advanced** section, select your new agent (e.g. `Fanedit Movies`)
@@ -235,10 +281,9 @@ Thresholds are title match scores from 0 to 100.
 
 ### Challenge solver
 
-fanedit.org can answer requests with a Cloudflare browser check. To get past it the provider needs a separate solver
-service, [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) or
-[Byparr](https://github.com/ThePhaseless/Byparr), running in Docker or locally. Without one, challenged requests fail
-and no metadata can be gathered for them.
+fanedit.org can answer requests with a Cloudflare browser check. To get past it the provider uses a separate solver
+service, FlareSolverr (set up in the [Quickstart](#1-start-the-challenge-solver)) or Byparr. Without one, challenged
+requests fail and no metadata can be gathered for them.
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -246,60 +291,12 @@ and no metadata can be gathered for them.
 | `CHALLENGE_SOLVER` | `flaresolverr` | Which service is at that address: `flaresolverr` or `byparr` |
 | `FLARESOLVERR_TIMEOUT` | `90` | Seconds to wait for a page to be solved, for either service |
 
-The solver is only contacted when a request is challenged.
+From a provider running in Docker, `localhost` is the provider's own container: set `FLARESOLVERR_URL` to the solver's
+service or container name, as in the Quickstart.
 
-#### 1. Run one solver
+#### Using Byparr instead
 
-If you run the provider with Docker Compose, skip to [step 2](#2-point-the-provider-at-the-solver): its compose file
-starts the solver too.
-
-**FlareSolverr**
-
-```sh
-docker run -d --name flaresolverr -p 127.0.0.1:8191:8191 --restart unless-stopped ghcr.io/flaresolverr/flaresolverr:latest
-```
-
-Check it: `curl http://localhost:8191/health`
-
-**Byparr**
-
-```sh
-docker run -d --name byparr -p 127.0.0.1:8191:8191 --shm-size=1g --restart unless-stopped ghcr.io/thephaseless/byparr:latest
-```
-
-Check it: `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8191/openapi.json`
-
-Both use port `8191`. To run both, publish one on another port, e.g. `-p 127.0.0.1:8192:8191`.
-Neither has an access token, so don't expose them to the internet.
-
-#### 2. Point the provider at the solver
-
-**Provider running from source**, with the solver on the same machine: the defaults already point at FlareSolverr. For
-Byparr, set this in `.env`:
-
-```sh
-CHALLENGE_SOLVER=byparr
-```
-
-**Provider running in Docker:** `localhost` is the provider's own container, so run both in one compose file and use the
-solver's service name:
-
-```yaml
-services:
-    fanedit-provider:
-        image: circulon/fanedit-provider
-        ports:
-            - "32900:32900"
-        environment:
-            FLARESOLVERR_URL: http://flaresolverr:8191/v1
-            CHALLENGE_SOLVER: flaresolverr
-        restart: unless-stopped
-    flaresolverr:
-        image: ghcr.io/flaresolverr/flaresolverr:latest
-        restart: unless-stopped
-```
-
-For Byparr, replace the `flaresolverr` service with:
+**Docker Compose:** replace the `flaresolverr` service with:
 
 ```yaml
     byparr:
@@ -308,21 +305,40 @@ For Byparr, replace the `flaresolverr` service with:
         restart: unless-stopped
 ```
 
-and set `FLARESOLVERR_URL: http://byparr:8191/v1` and `CHALLENGE_SOLVER: byparr`.
+and set these in the provider's `environment:`:
 
-The provider talks to the solver with [httpx-clearway](https://github.com/circulon/httpx-clearway), which is installed
-with the other requirements.
+```yaml
+            FLARESOLVERR_URL: http://byparr:8191/v1
+            CHALLENGE_SOLVER: byparr
+```
+
+**Docker CLI or from source:** start Byparr instead of FlareSolverr (if you already started FlareSolverr, remove it with
+`docker rm -f flaresolverr` and skip the first command):
+
+```sh
+docker network create fanedit
+docker run -d --name byparr --network fanedit -p 127.0.0.1:8191:8191 --shm-size=1g --restart unless-stopped ghcr.io/thephaseless/byparr:latest
+```
+
+Check it: `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8191/openapi.json`
+
+Then set `CHALLENGE_SOLVER=byparr`, and for the provider in Docker also `FLARESOLVERR_URL=http://byparr:8191/v1`.
+
+Both solvers use port `8191`. To run both, publish one on another port, e.g. `-p 127.0.0.1:8192:8191`.
 
 #### How it behaves
 
-Requests go to fanedit.org as usual. When one is challenged, the solver visits the page once and its cookies and
-user agent are reused for later requests.
+The solver is only contacted when a request is challenged. It visits the page once and its cookies and user agent are
+reused for later requests.
 
 - Reused cookies are sent with [curl_cffi](https://github.com/lexiforest/curl_cffi), imitating the solver's browser
 - Requests that arrive during a solve wait for it
 - If a solve doesn't get past the challenge, no other is tried for 5 minutes
 - After a `429` with `Retry-After`, requests wait until that time has passed
 - Each worker process keeps its own cookies
+
+The provider talks to the solver with [httpx-clearway](https://github.com/circulon/httpx-clearway), which is installed
+with the other requirements.
 
 ### Server and logging
 
@@ -353,7 +369,7 @@ or the terminal when running from source. Set `LOG_LEVEL=DEBUG` for more detail.
 | Problem | What to check |
 | --- | --- |
 | Plex can't add the provider | The provider is [running](#check-it-is-running), and the address and port are reachable from PMS |
-| Log shows a Cloudflare challenge or `403 Forbidden` | Set up a [challenge solver](#challenge-solver) |
+| Log shows a Cloudflare challenge or `403 Forbidden` | [Start a challenge solver](#1-start-the-challenge-solver) and check the [solver settings](#challenge-solver) |
 | A solver is running but requests still fail | `FLARESOLVERR_URL` is reachable from the provider and `CHALLENGE_SOLVER` names the right service. After a failed solve, none is tried again for 5 minutes |
 | Log says `Cannot connect to FlareSolverr` (or Byparr), `No reply in time` or `Check that service_url` | See [The solver can't be reached](#the-solver-cant-be-reached) |
 | `503` responses | fanedit.org is down, erroring or blocking the request. These aren't cached, so try again later |
@@ -362,7 +378,7 @@ or the terminal when running from source. Set `LOG_LEVEL=DEBUG` for more detail.
 
 ### The solver can't be reached
 
-The solver is a separate service: it isn't installed with the provider, so [run one](#1-run-one-solver) first. When the
+The solver is a separate service: it isn't installed with the provider, so [start one](#1-start-the-challenge-solver) first. When the
 provider needs it and can't use it, the log says why, for example:
 
 ```
@@ -374,7 +390,9 @@ To fix it:
 1. Check the solver is running: `curl http://localhost:8191/health` for FlareSolverr, or
    `curl http://localhost:8191/openapi.json` for Byparr.
 2. Set `FLARESOLVERR_URL` to the full address, including `/v1`. From a provider running in Docker, `localhost` is the
-   provider's own container: use the solver's service or container name, such as `http://flaresolverr:8191/v1`.
+   provider's own container: use the solver's service or container name, such as `http://flaresolverr:8191/v1`. With the
+   Docker CLI, both containers must be on the same network: `docker network connect fanedit flaresolverr` adds an
+   existing solver to it.
 3. Set `CHALLENGE_SOLVER` to match the service at that address.
 4. Restart the provider if you changed a setting. If you only started the solver, it is tried again after 5 minutes (or
    at once after a restart); until then the log only reports the Cloudflare challenge.
@@ -398,7 +416,8 @@ pytest
 - Fixed the fallback search finding no results
 - A search that redirects to a single entry no longer fetches that page twice
 - Added `httpx-clearway` and updated `gunicorn` to 27.0
-- Reorganised the README, with fuller setup steps and troubleshooting
+- Reorganised the README: the Quickstart now sets up the solver too, with fuller troubleshooting
+- The included `docker-compose.yml` now starts FlareSolverr with the provider
 
 ### 1.2.0
 - Docker images now built for `linux/arm64` as well as `linux/amd64`

@@ -4,6 +4,10 @@ services:
     image: fanedit-provider:latest
     ports:
       - "32900:32900"
-#    environment:
+    environment:
+      FLARESOLVERR_URL: http://flaresolverr:8191/v1
 #      PORT: "32900"
+    restart: unless-stopped
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:latest
     restart: unless-stopped
