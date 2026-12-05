@@ -58,7 +58,7 @@ DETAIL_PAGE_HTML = """
   <div class="jrFaneditorname"><div class="jrFieldValue"><ul><li>Harmy</li></ul></div></div>
   <div class="jrOriginalmovietitle"><div class="jrFieldValue"><ul><li>Star Wars</li></ul></div></div>
   <div class="jrGenre"><div class="jrFieldValue"><ul><li>Adventure</li><li>Science Fiction</li></ul></div></div>
-  <div class="jrFanedittype"><div class="jrFieldValue"><a>Despecialized</a></div></div>
+  <div class="jrFanedittype jrFieldRow"><div class="jrFieldLabel">Fanedit Type:</div><div class="jrFieldValue"><a>Despecialized</a></div></div>
   <div class="jrFaneditreleasedate"><div class="jrFieldValue"><a>March 2020</a></div></div>
   <div class="jrFaneditrunningtimemin"><div class="jrFieldValue">121 minutes</div></div>
   <div class="jrAdditionallinks"><div class="jrFieldValue"><a href="https://www.imdb.com/title/tt0076759/"><img src="imdb.png"></a></div></div>
@@ -74,7 +74,7 @@ Restored the theatrical color grade.</div></div>
   <a href="/img/coverart.jpg" class="fancybox" rel="gallery" title="coverart"><img src="/img/coverart-thumb.jpg"></a>
 </div></div></div>
 </div></div>
-<div id="fanedit-info"><div class="jrBriefsynopsis"><div class="jrFieldValue">A cleaned-up fan restoration.</div></div></div>
+<div id="fanedit-info"><div class="jrBriefsynopsis jrFieldRow"><div class="jrFieldLabel">Synopsis:</div><div class="jrFieldValue">A cleaned-up fan restoration.</div></div></div>
 </body></html>
 """
 
@@ -127,7 +127,7 @@ def test_movie_full_metadata_round_trip():
     assert metadata["title"] == "Star Wars: Despecialized Edition"
     assert metadata["Director"] == [{"tag": "Harmy", "role": "Fan Editor"}]
     assert metadata["originalTitle"] == "Star Wars"
-    assert metadata["Genre"] == [{"tag": "Adventure"}, {"tag": "Science Fiction"}]
+    assert metadata["Genre"] == [{"tag": "Adventure"}, {"tag": "Science Fiction"}, {"tag": "Despecialized"}]
     assert metadata["duration"] == 121 * 60 * 1000
     assert metadata["Guid"] == [{"id": "imdb://tt0076759"}]
     assert metadata["Rating"] == [
@@ -145,6 +145,8 @@ def test_movie_full_metadata_round_trip():
     # with a blank line between them for Plex summary readability.
     assert metadata["summary"] == (
         "A cleaned-up fan restoration.\n\n"
+        "Details:\n"
+        "Fanedit Type: Despecialized\n\n"
         "Changes:\n\n"
         "Editing Details:\n"
         "Removed CGI Jabba scene\n"
@@ -152,6 +154,51 @@ def test_movie_full_metadata_round_trip():
         "Cuts and Additions:\n"
         "Trimmed the Special Edition inserts.\n\n"
         "Restored the theatrical color grade."
+    )
+
+
+def _detail_summary(page: str) -> str:
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(DETAIL_URL).mock(return_value=httpx.Response(200, html=page))
+        resp = _client().get(f"{URL_PREFIX_METADATA}/{RATING_KEY}")
+    assert resp.status_code == 200
+    return resp.get_json()["MediaContainer"]["Metadata"][0]["summary"]
+
+
+def _row(field_class: str, label: str, value: str) -> str:
+    return (
+        f'<div class="{field_class} jrFieldRow"><div class="jrFieldLabel">{label}</div>'
+        f'<div class="jrFieldValue">{value}</div></div>'
+    )
+
+
+def test_detail_fields_and_notes_are_added_to_summary():
+    facts = (
+        _row("jrFranchise", "Franchise:", "<ul><li><a>Star Wars</a></li></ul>")
+        + _row("jrAward", "Awards:", "<ul><li>First</li><li>Second</li></ul>")
+        + _row("jrSubtitles", "Subtitles:", "English")
+        + _row("jrOriginalreleasedate", "Original Release Date:", "<a>1977</a>")
+    )
+    notes = (
+        _row("jrBriefsynopsis", "Synopsis:", "First line.<br />Second <em>line</em>.")
+        + _row("jrIntention", "Intention:", "Keep it theatrical.")
+        + _row("jrOthersources", "Other Sources:", "Laserdisc<br />Blu-ray")
+    )
+    page = f"""<html><body><div id="primary"><div>
+    <h1><span itemprop="headline">Star Wars: Despecialized Edition</span></h1>
+    <div class="jrCustomFields">{facts}</div>
+    <div id="fanedit-info">{notes}</div>
+    </div></div></body></html>"""
+
+    # Facts come out in a fixed order, not page order.
+    assert _detail_summary(page) == (
+        "First line.\nSecond line.\n\n"
+        "Details:\n"
+        "Franchise: Star Wars\n"
+        "Awards: First, Second\n"
+        "Original Release Date: 1977\n\n"
+        "Intention:\nKeep it theatrical.\n\n"
+        "Other Sources:\nLaserdisc\nBlu-ray"
     )
 
 

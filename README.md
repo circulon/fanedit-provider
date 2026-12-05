@@ -258,7 +258,7 @@ Restart the provider after a change. For true/false options, `true`, `1`, `yes` 
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `INCLUDE_EXTRA_IN_SUMMARY` | `true` | Add the fanedit's list of changes to the summary |
+| `INCLUDE_EXTRA_IN_SUMMARY` | `true` | Add the edit's details (type, franchise, awards, original release etc), list of changes and notes to the summary. The fanedit type is always added as a genre |
 
 ### Search
 

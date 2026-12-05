@@ -56,6 +56,21 @@ _REDIRECT_REUSE_SECONDS = 60
 # Services that can solve a challenge (CHALLENGE_SOLVER).
 _SOLVERS = ("flaresolverr", "byparr")
 
+# Short facts about the edit and its source, by jReviews field class, in the
+# order they're listed in the summary. Not every entry has every field. Fields
+# about the editor's release files (HD, 4K, subtitles, ...) are left out: they
+# may not match the user's copy, and Plex shows the real file's details.
+_DETAIL_FIELD_CLASSES = (
+    "jrFanedittype",
+    "jrFranchise",
+    "jrAward",
+    "jrOriginalreleasedate",
+    "jrOriginalrunningtime",
+    "jrTimecut",
+    "jrTimeaddedmin",
+    "jrReleaseinformation",
+)
+
 
 class FaneditOrgError(SourceUnavailableError):
     """fanedit.org couldn't be reached, or answered with an error. Not
@@ -553,32 +568,70 @@ class FaneditOrg:
 
         fanedit_info_nodes = root.xpath('//div[@id="fanedit-info"]')
         if fanedit_info_nodes:
-            synopsis = fanedit_info_nodes[0].xpath(
-                'string(.//div[contains(@class,"jrBriefsynopsis")]//div[contains(@class,"jrFieldValue")]/text())'
-            ).strip()
-            if synopsis:
-                entry["synopsis"] = synopsis
+            synopsis_nodes = fanedit_info_nodes[0].xpath(
+                './/div[contains(@class,"jrBriefsynopsis")]//div[contains(@class,"jrFieldValue")]'
+            )
+            if synopsis_nodes:
+                synopsis = FaneditOrg._field_value_text(synopsis_nodes[0])
+                if synopsis:
+                    entry["synopsis"] = synopsis
+            # Everything else on that tab ("Intention:", "Additional Notes:",
+            # "Other Sources:", ...) - taken as labeled rows, whatever they are.
+            notes = FaneditOrg._labeled_rows(fanedit_info_nodes[0], skip_class="jrBriefsynopsis")
+            if notes:
+                entry["notes"] = notes
+
+        details: list[dict[str, str]] = []
+        for field_class in _DETAIL_FIELD_CLASSES:
+            # A whole-class match, so e.g. "jrHd" can't match a longer name.
+            row_nodes = banner_node.xpath(
+                './/div[contains(concat(" ", normalize-space(@class), " "), $token)]',
+                token=f" {field_class} ",
+            )
+            if not row_nodes:
+                continue
+            label = row_nodes[0].xpath('string(./div[contains(@class,"jrFieldLabel")])').strip()
+            value_nodes = row_nodes[0].xpath('./div[contains(@class,"jrFieldValue")]')
+            if not label or not value_nodes:
+                continue
+            # Multi-value fields are lists; join them rather than run together.
+            items = [li.text_content().strip() for li in value_nodes[0].xpath(".//li")]
+            value = ", ".join(i for i in items if i) or FaneditOrg._field_value_text(value_nodes[0])
+            if value:
+                details.append({"label": label, "value": value})
+                if field_class == "jrFanedittype":
+                    entry["faneditTypes"] = [i for i in items if i] or [value]
+        if details:
+            entry["details"] = details
 
         # Each labeled row inside #changes (e.g. "Editing Details:", "Cuts
         # and Additions:") becomes its own {label, value} item so
         # _normalize_detail can render them as individual sub-entries.
-        changes: list[dict[str, str]] = []
         changes_nodes = root.xpath('//div[@id="changes"]')
         if changes_nodes:
-            change_rows = changes_nodes[0].xpath('.//div[contains(@class,"jrFieldRow")]')
-            for row in change_rows:
-                label_nodes = row.xpath('.//div[contains(@class,"jrFieldLabel")]')
-                value_nodes = row.xpath('.//div[contains(@class,"jrFieldValue")]')
-                if not value_nodes:
-                    continue
-                label = label_nodes[0].text_content().strip() if label_nodes else ""
-                value = FaneditOrg._field_value_text(value_nodes[0])
-                if value:
-                    changes.append({"label": label, "value": value})
-        if changes:
-            entry["changes"] = changes
+            changes = FaneditOrg._labeled_rows(changes_nodes[0])
+            if changes:
+                entry["changes"] = changes
 
         return entry
+
+    @staticmethod
+    def _labeled_rows(container, skip_class: str | None = None) -> list[dict[str, str]]:
+        """Every field row inside ``container`` that has a value, as
+        ``{"label", "value"}`` items, optionally leaving one field out."""
+        rows: list[dict[str, str]] = []
+        for row in container.xpath('.//div[contains(@class,"jrFieldRow")]'):
+            if skip_class and skip_class in (row.get("class") or "").split():
+                continue
+            label_nodes = row.xpath('.//div[contains(@class,"jrFieldLabel")]')
+            value_nodes = row.xpath('.//div[contains(@class,"jrFieldValue")]')
+            if not value_nodes:
+                continue
+            label = label_nodes[0].text_content().strip() if label_nodes else ""
+            value = FaneditOrg._field_value_text(value_nodes[0])
+            if value:
+                rows.append({"label": label, "value": value})
+        return rows
 
     # Sentinel marking a <br> position, substituted before parsing so it
     # survives as a single non-whitespace character _field_value_text can
@@ -684,10 +737,9 @@ class FaneditOrg:
     @staticmethod
     def _normalize_detail(rating_key: str, detail: dict[str, Any]) -> SourceMetadata:
         """A fanedit.org detail-page scrape (see _extract_detail), translated
-        into ``SourceMetadata``. Deliberately narrower than what the site
-        actually shows: tagline, franchise, and the *original* movie's own
-        release date have no clean home in SourceMetadata and are left out
-        rather than guessed at."""
+        into ``SourceMetadata``. Fields with no matching SourceMetadata
+        field (franchise, the *original* movie's release date, ...) are only
+        carried as text in ``summary_extra``."""
         entry = SourceMetadata(
             upstream_id=rating_key,
             title=detail.get("title") or "",
@@ -700,7 +752,10 @@ class FaneditOrg:
         if original_titles:
             entry.original_title = ", ".join(original_titles)
 
+        # The fanedit type ("FanFix", ...) is also listed as a genre, so Plex
+        # can filter a library on it.
         genres = [g for g in (detail.get("genres") or []) if g]
+        genres += [t for t in (detail.get("faneditTypes") or []) if t not in genres]
         if genres:
             entry.genres = genres
 
@@ -742,26 +797,44 @@ class FaneditOrg:
         if fan_editors:
             entry.directors = [PersonEntry(tag=editor, role="Fan Editor") for editor in fan_editors]
 
-        # "Changes from the original" has no dedicated field on
-        # SourceMetadata - app/client/base.py's ``summary_extra`` exists
-        # precisely for source-specific text like this that doesn't fit
-        # elsewhere; app/helper/mapper.py appends it to ``summary`` when
-        # Config.INCLUDE_EXTRA_IN_SUMMARY is set (see _build_summary).
+        # The edit's details, notes and "changes from the original" have no
+        # dedicated fields on SourceMetadata - app/client/base.py's
+        # ``summary_extra`` exists precisely for source-specific text like
+        # this that doesn't fit elsewhere; app/helper/mapper.py appends it to
+        # ``summary`` when Config.INCLUDE_EXTRA_IN_SUMMARY is set (see
+        # _build_summary).
         #
-        # Each item is one labeled field from the #changes tab (e.g.
-        # "Editing Details:", "Cuts and Additions:") - rendered here as its
-        # own sub-item with a blank line before the next one, so a long
-        # Plex summary stays readable instead of running every field
-        # together.
-        changes = [c for c in (detail.get("changes") or []) if c.get("value")]
+        # Short facts go first, one per line. Each longer labeled field (e.g.
+        # "Cuts and Additions:", "Intention:") is its own sub-item with a
+        # blank line before the next one, so a long Plex summary stays
+        # readable instead of running every field together.
+        blocks: list[str] = []
+        details = detail.get("details") or []
+        if details:
+            lines = "\n".join(f"{d['label']} {d['value']}" for d in details)
+            blocks.append(f"Details:\n{lines}")
+
+        changes = FaneditOrg._format_sections(detail.get("changes"))
         if changes:
-            sections = []
-            for change in changes:
-                label, value = change.get("label"), change["value"]
-                sections.append(f"{label}\n{value}" if label else value)
-            entry.summary_extra = "Changes:\n\n" + "\n\n".join(sections)
+            blocks.append(f"Changes:\n\n{changes}")
+
+        notes = FaneditOrg._format_sections(detail.get("notes"))
+        if notes:
+            blocks.append(notes)
+
+        if blocks:
+            entry.summary_extra = "\n\n".join(blocks)
 
         return entry
+
+    @staticmethod
+    def _format_sections(rows: list[dict[str, str]] | None) -> str:
+        """Labeled rows as "label, then value" sections, blank-line separated."""
+        return "\n\n".join(
+            f"{r['label']}\n{r['value']}" if r.get("label") else r["value"]
+            for r in rows or []
+            if r.get("value")
+        )
 
     @staticmethod
     def _url_to_rating_key(url: str) -> str:
