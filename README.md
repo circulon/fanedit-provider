@@ -430,6 +430,17 @@ the files again without folders.
 
 ## Changes
 
+### 1.3.2
+- Fixed Unapproved Fanedit listings having no director, original title, fanedit type genre, release date, duration or synopsis
+- Fixed a search with a single match returning only its title, poster and year
+- Titles filed as `Name, The` are now shown as `The Name` and sorted under `Name`
+- Fixed missing Trusted Reviewer ratings, gallery posters, some IMDb IDs and Vimeo trailers
+- Fixed trailers whose YouTube embed holds a whole link
+- Fixed search results with no year for dates such as `10-29-2024`
+- Fanedit types are spelled one way (`FanFix`, `FanMix`), so each is a single genre
+- A "0 minutes" running time is no longer used as the duration
+- Refresh metadata in Plex to update movies already in your library
+
 ### 1.3.1
 - The summary now includes the edit's details (type, franchise, awards, original release etc) and notes, when `INCLUDE_EXTRA_IN_SUMMARY` is on
 - The fanedit type is also listed as a genre, so a library can be filtered on it
