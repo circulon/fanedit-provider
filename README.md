@@ -406,7 +406,7 @@ pytest
 
 ## Changes
 
-### Unreleased
+### 1.3.0
 - fanedit.org browser checks can be solved by a FlareSolverr or Byparr service
 - New options: `FLARESOLVERR_URL`, `CHALLENGE_SOLVER`, `FLARESOLVERR_TIMEOUT`, `PROVIDER_USER_AGENT_URL`
 - A solver that can't be used is logged with the settings to check
