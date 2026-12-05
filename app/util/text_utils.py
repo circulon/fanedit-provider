@@ -40,13 +40,14 @@ _DATE_FORMATS = (
     "%b %Y",  # Abbreviated month: "Dec 2022"
     "%b. %Y",  # Abbreviated month with period: "Aug. 2022"
     "%Y",  # Year only: "2008"
+    "%m-%d-%Y",  # Full date, month first: "10-29-2024"
 )
 
 
 def parse_flexible_date(date_string: str | None) -> date | None:
-    """Parses "January 2022", "Dec 2022", "Aug. 2022", "2008" or a year
-    range like "2012 / 2013" (latest year wins) into a date. Returns None
-    for an empty string; raises ValueError for anything else."""
+    """Parses "January 2022", "Dec 2022", "Aug. 2022", "2008", "10-29-2024"
+    or a year range like "2012 / 2013" (latest year wins) into a date.
+    Returns None for an empty string; raises ValueError for anything else."""
     if not date_string:
         return None
 

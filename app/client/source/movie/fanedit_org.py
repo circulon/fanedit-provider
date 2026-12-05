@@ -44,8 +44,13 @@ logger = logging.getLogger(__name__)
 # An IMDb title id, e.g. "tt0088763". Pulled out of the Additional Links
 # field by regex rather than by parsing the href as a URL, since some
 # entries' Amazon/IMDb links are malformed (duplicated/nested URLs) - the
-# id itself is still intact wherever it appears.
-_IMDB_ID_RE = re.compile(r"tt\d{7,9}")
+# id itself is still intact wherever it appears. Some IMDb links were typed
+# with "Tt", or without the "tt" at all: the first pattern takes the number from
+# any IMDb title URL, the second finds an id elsewhere.
+_IMDB_ID_RES = (
+    re.compile(r"imdb\.com/title/(?:tt)?(\d{7,9})", re.IGNORECASE),
+    re.compile(r"tt(\d{7,9})"),
+)
 
 # The first run of digits in a runtime string, e.g. "102 minutes" -> 102.
 _MINUTES_RE = re.compile(r"\d+")
@@ -56,19 +61,34 @@ _REDIRECT_REUSE_SECONDS = 60
 # Services that can solve a challenge (CHALLENGE_SOLVER).
 _SOLVERS = ("flaresolverr", "byparr")
 
-# Short facts about the edit and its source, by jReviews field class, in the
-# order they're listed in the summary. Not every entry has every field. Fields
-# about the editor's release files (HD, 4K, subtitles, ...) are left out: they
-# may not match the user's copy, and Plex shows the real file's details.
-_DETAIL_FIELD_CLASSES = (
-    "jrFanedittype",
-    "jrFranchise",
-    "jrAward",
-    "jrOriginalreleasedate",
-    "jrOriginalrunningtime",
-    "jrTimecut",
-    "jrTimeaddedmin",
-    "jrReleaseinformation",
+# Each field's jReviews classes: an approved listing's first, then the
+# different one an Unapproved Fanedit listing uses for the same field.
+_FANEDITOR_CLASSES = ("jrFaneditorname", "jrFaneditornameunvetted")
+_ORIGINAL_TITLE_CLASSES = ("jrOriginalmovietitle", "jrOriginalmovieshowunvetted")
+_GENRE_CLASSES = ("jrGenre", "jrGenreunvetted")
+_FANEDIT_TYPE_CLASSES = ("jrFanedittype", "jrFanedittypeunvetted")
+_RELEASE_DATE_CLASSES = ("jrFaneditreleasedate", "jrFaneditreleasedateunvetted")
+_RUNTIME_CLASSES = ("jrFaneditrunningtimemin", "jrFaneditrunningtimeunvetted")
+_LINKS_CLASSES = ("jrAdditionallinks", "jrAdditionallinksunvetted")
+_SYNOPSIS_CLASSES = ("jrBriefsynopsis", "jrSynopsisunvetted")
+
+# Unapproved listings spell some fanedit types differently ("Fanfix"). The
+# approved spelling is used, so Plex doesn't list one type as two genres.
+_FANEDIT_TYPE_SPELLINGS = {"fanfix": "FanFix", "fanmix": "FanMix"}
+
+# Short facts about the edit and its source, in the order they're listed in
+# the summary. Not every entry has every field. Fields about the editor's
+# release files (HD, 4K, subtitles, ...) are left out: they may not match the
+# user's copy, and Plex shows the real file's details.
+_DETAIL_FIELDS = (
+    _FANEDIT_TYPE_CLASSES,
+    ("jrFranchise",),
+    ("jrAward",),
+    ("jrOriginalreleasedate", "jrOriginalreleasedateunvetted"),
+    ("jrOriginalrunningtime", "jrOriginalrunningtimeunvetted"),
+    ("jrTimecut",),
+    ("jrTimeaddedmin",),
+    ("jrReleaseinformation", "jrReleaseinformationunvetted"),
 )
 
 
@@ -358,9 +378,11 @@ class FaneditOrg:
                 if thumb:
                     candidate["thumb"] = urljoin(page_url, thumb)
 
+                # The class match also covers the unapproved listing's
+                # "jrFaneditreleasedateunvetted", whose value isn't a link.
                 release_date_str = entry.xpath(
                     'string(.//div[contains(@class,"jrFaneditreleasedate")]'
-                    '//div[contains(@class,"jrFieldValue")]//a/text())'
+                    '//div[contains(@class,"jrFieldValue")])'
                 ).strip()
                 year = self._safe_parse_year(release_date_str)
                 if year:
@@ -442,14 +464,10 @@ class FaneditOrg:
             return None
         banner_node = banner_nodes[0]
 
-        title = banner_node.xpath('string(//h1/span[@itemprop="headline"]/text())').strip()
+        # Whitespace is collapsed, as a browser shows it.
+        title = " ".join(banner_node.xpath('string(//h1/span[@itemprop="headline"]/text())').split())
         if not title:
             return None
-
-        fields_nodes = banner_node.xpath(
-            './/div[contains(@class,"jrCustomFields")]//div[contains(@class,"jrFaneditorname")]/../..'
-        )
-        fields_node = fields_nodes[0] if fields_nodes else banner_node
 
         entry: dict[str, Any] = {"title": title}
 
@@ -466,52 +484,34 @@ class FaneditOrg:
         if thumb:
             entry["thumbnailUrl"] = thumb
 
-        fan_editors = fields_node.xpath(
-            './/div[contains(@class,"jrFaneditorname")]//div[contains(@class,"jrFieldValue")]//li//text()'
-        )
-        fan_editors = [str(v).strip() for v in fan_editors if str(v).strip()]
-        if fan_editors:
-            entry["faneditorName"] = fan_editors
+        # The fields appear twice (at the top and in a tab); the first is used.
+        for key, classes in (
+            ("faneditorName", _FANEDITOR_CLASSES),
+            ("originalMovieTitles", _ORIGINAL_TITLE_CLASSES),
+            ("genres", _GENRE_CLASSES),
+            ("faneditTypes", _FANEDIT_TYPE_CLASSES),
+        ):
+            values = FaneditOrg._field_values(banner_node, classes)
+            if values:
+                entry[key] = values
 
-        original_titles = fields_node.xpath(
-            './/div[contains(@class,"jrOriginalmovietitle")]//div[contains(@class,"jrFieldValue")]//li//text()'
-        )
-        original_titles = [str(v).strip() for v in original_titles if str(v).strip()]
-        if original_titles:
-            entry["originalMovieTitles"] = original_titles
-
-        genres = fields_node.xpath(
-            './/div[contains(@class,"jrGenre")]//div[contains(@class,"jrFieldValue")]//li//text()'
-        )
-        genres = [str(g).strip() for g in genres if str(g).strip()]
-        if genres:
-            entry["genres"] = genres
-
-        release_date_str = fields_node.xpath(
-            'string(.//div[contains(@class,"jrFaneditreleasedate")]//div[contains(@class,"jrFieldValue")]//a/text())'
-        ).strip()
-        release_date = FaneditOrg._safe_parse_date(release_date_str)
+        release_date = FaneditOrg._safe_parse_date(FaneditOrg._field_text(banner_node, _RELEASE_DATE_CLASSES))
         if release_date:
             entry["releaseDate"] = release_date.isoformat()
 
-        runtime_str = fields_node.xpath(
-            'string(.//div[contains(@class,"jrFaneditrunningtimemin")]//div[contains(@class,"jrFieldValue")])'
-        ).strip()
-        runtime_minutes = FaneditOrg._parse_minutes(runtime_str)
+        runtime_minutes = FaneditOrg._parse_minutes(FaneditOrg._field_text(banner_node, _RUNTIME_CLASSES))
         if runtime_minutes is not None:
             entry["runtimeMinutes"] = runtime_minutes
 
         # The IMDb id is pulled by regex from the whole Additional Links
         # field rather than a specific href, since some entries' links are
-        # malformed - see _IMDB_ID_RE.
-        additional_links_nodes = fields_node.xpath(
-            './/div[contains(@class,"jrAdditionallinks")]//div[contains(@class,"jrFieldValue")]'
-        )
-        if additional_links_nodes:
-            links_html = lxml_html.tostring(additional_links_nodes[0], encoding="unicode")
-            imdb_match = _IMDB_ID_RE.search(links_html)
+        # malformed - see _IMDB_ID_RES.
+        links_row = FaneditOrg._field_row(banner_node, _LINKS_CLASSES)
+        if links_row is not None:
+            links = lxml_html.tostring(links_row, encoding="unicode")
+            imdb_match = next((m for r in _IMDB_ID_RES if (m := r.search(links))), None)
             if imdb_match:
-                entry["imdbId"] = imdb_match.group(0)
+                entry["imdbId"] = f"tt{imdb_match.group(1)}"
 
         ratings_nodes = root.xpath('//div[contains(@class,"jrOverallRatings")]')
         if ratings_nodes:
@@ -527,12 +527,12 @@ class FaneditOrg:
         # field some entries have instead. De-duped against each other and
         # against the main poster.
         extra_image_urls: list[str] = []
-        # Structural match (an <a> directly wrapping an <img>) rather than
+        # Structural match (an <a> wrapping an <img>) rather than
         # requiring a specific lightbox-plugin class, which is a theme/JS
         # choice rather than part of the underlying field data.
         extra_image_urls.extend(
             str(h).strip()
-            for h in root.xpath('//div[@id="photoTab"]//a[img]/@href')
+            for h in root.xpath('//div[@id="photoTab"]//a[.//img]/@href')
             if str(h).strip()
         )
         extra_image_urls.extend(
@@ -551,11 +551,15 @@ class FaneditOrg:
         if deduped_extra_images:
             entry["extraImageUrls"] = deduped_extra_images
 
-        # Teasers/trailers embedded as YouTube iframes in the Video tab,
+        # Teasers/trailers embedded as YouTube or Vimeo iframes in the Video tab,
         # each usually preceded by a <b> label ("Teaser", "Trailer 1", ...).
         trailers: list[dict[str, str]] = []
         for i, iframe in enumerate(
-            root.xpath('//div[@id="video"]//iframe[contains(@src,"youtube.com/embed")]'), start=1
+            root.xpath(
+                '//div[@id="video"]//iframe[contains(@src,"youtube.com/embed")'
+                ' or contains(@src,"player.vimeo.com/video/")]'
+            ),
+            start=1,
         ):
             src = (iframe.get("src") or "").strip()
             if not src:
@@ -568,39 +572,28 @@ class FaneditOrg:
 
         fanedit_info_nodes = root.xpath('//div[@id="fanedit-info"]')
         if fanedit_info_nodes:
-            synopsis_nodes = fanedit_info_nodes[0].xpath(
-                './/div[contains(@class,"jrBriefsynopsis")]//div[contains(@class,"jrFieldValue")]'
-            )
-            if synopsis_nodes:
-                synopsis = FaneditOrg._field_value_text(synopsis_nodes[0])
+            synopsis_row = FaneditOrg._field_row(fanedit_info_nodes[0], _SYNOPSIS_CLASSES)
+            if synopsis_row is not None:
+                value_nodes = synopsis_row.xpath('./div[contains(@class,"jrFieldValue")]')
+                synopsis = FaneditOrg._field_value_text(value_nodes[0]) if value_nodes else ""
                 if synopsis:
                     entry["synopsis"] = synopsis
             # Everything else on that tab ("Intention:", "Additional Notes:",
             # "Other Sources:", ...) - taken as labeled rows, whatever they are.
-            notes = FaneditOrg._labeled_rows(fanedit_info_nodes[0], skip_class="jrBriefsynopsis")
+            notes = FaneditOrg._labeled_rows(fanedit_info_nodes[0], skip_classes=_SYNOPSIS_CLASSES)
             if notes:
                 entry["notes"] = notes
 
         details: list[dict[str, str]] = []
-        for field_class in _DETAIL_FIELD_CLASSES:
-            # A whole-class match, so e.g. "jrHd" can't match a longer name.
-            row_nodes = banner_node.xpath(
-                './/div[contains(concat(" ", normalize-space(@class), " "), $token)]',
-                token=f" {field_class} ",
-            )
-            if not row_nodes:
+        for classes in _DETAIL_FIELDS:
+            row = FaneditOrg._field_row(banner_node, classes)
+            if row is None:
                 continue
-            label = row_nodes[0].xpath('string(./div[contains(@class,"jrFieldLabel")])').strip()
-            value_nodes = row_nodes[0].xpath('./div[contains(@class,"jrFieldValue")]')
-            if not label or not value_nodes:
-                continue
+            label = row.xpath('string(./div[contains(@class,"jrFieldLabel")])').strip()
             # Multi-value fields are lists; join them rather than run together.
-            items = [li.text_content().strip() for li in value_nodes[0].xpath(".//li")]
-            value = ", ".join(i for i in items if i) or FaneditOrg._field_value_text(value_nodes[0])
-            if value:
+            value = ", ".join(FaneditOrg._field_values(banner_node, classes))
+            if label and value:
                 details.append({"label": label, "value": value})
-                if field_class == "jrFanedittype":
-                    entry["faneditTypes"] = [i for i in items if i] or [value]
         if details:
             entry["details"] = details
 
@@ -616,12 +609,48 @@ class FaneditOrg:
         return entry
 
     @staticmethod
-    def _labeled_rows(container, skip_class: str | None = None) -> list[dict[str, str]]:
+    def _field_row(container, classes: tuple[str, ...]):
+        """The first field row inside ``container`` having one of ``classes``,
+        or None. Whole classes are compared, so e.g. "jrGenre" can't match a
+        longer name."""
+        for field_class in classes:
+            rows = container.xpath(
+                './/div[contains(concat(" ", normalize-space(@class), " "), $token)]',
+                token=f" {field_class} ",
+            )
+            if rows:
+                return rows[0]
+        return None
+
+    @staticmethod
+    def _field_values(container, classes: tuple[str, ...]) -> list[str]:
+        """A field's values: one per list item, or else its whole text.
+        Approved listings wrap values in links, unapproved ones are plain."""
+        row = FaneditOrg._field_row(container, classes)
+        if row is None:
+            return []
+        value_nodes = row.xpath('./div[contains(@class,"jrFieldValue")]')
+        if not value_nodes:
+            return []
+        items = [li.text_content().strip() for li in value_nodes[0].xpath(".//li")]
+        items = [i for i in items if i]
+        if items:
+            return items
+        text = FaneditOrg._field_value_text(value_nodes[0])
+        return [text] if text else []
+
+    @staticmethod
+    def _field_text(container, classes: tuple[str, ...]) -> str:
+        """A single-value field's text, or "" if there isn't one."""
+        return ", ".join(FaneditOrg._field_values(container, classes))
+
+    @staticmethod
+    def _labeled_rows(container, skip_classes: tuple[str, ...] = ()) -> list[dict[str, str]]:
         """Every field row inside ``container`` that has a value, as
-        ``{"label", "value"}`` items, optionally leaving one field out."""
+        ``{"label", "value"}`` items, optionally leaving some fields out."""
         rows: list[dict[str, str]] = []
         for row in container.xpath('.//div[contains(@class,"jrFieldRow")]'):
-            if skip_class and skip_class in (row.get("class") or "").split():
+            if set(skip_classes) & set((row.get("class") or "").split()):
                 continue
             label_nodes = row.xpath('.//div[contains(@class,"jrFieldLabel")]')
             value_nodes = row.xpath('.//div[contains(@class,"jrFieldValue")]')
@@ -667,35 +696,32 @@ class FaneditOrg:
     @staticmethod
     def _parse_minutes(text: str) -> int | None:
         """The leading integer out of a runtime string, e.g. "102 minutes"
-        -> 102, or None if there isn't one."""
+        -> 102, or None if there isn't one. Some listings say "0 minutes"
+        for an unknown runtime, which is None too."""
         if not text:
             return None
         match = _MINUTES_RE.search(text)
-        return int(match.group(0)) if match else None
+        return (int(match.group(0)) or None) if match else None
 
     @staticmethod
     def _extract_rating(ratings_node, class_name: str) -> float | None:
         """The numeric rating value inside one of the Trusted
         Reviewer/User rating blocks (``class_name`` is "jrOverallEditor" or
-        "jrOverallUser"), or None if that block has no reviews yet. A
-        review count of 0 is only ever rendered as a bare "0.0" with no
-        review-count element at all, so a missing/zero count is treated as
-        "no rating" rather than a real 0.0 score."""
+        "jrOverallUser"), or None if that block has no reviews yet. An
+        unrated block shows "0.0", with a review count of 0 or none at all.
+        The Trusted Reviewer block can have a rating and no count."""
         nodes = ratings_node.xpath(f'.//div[contains(@class,"{class_name}")]')
         if not nodes:
             return None
         count_str = nodes[0].xpath('string(.//span[@class="count"])').strip()
-        try:
-            count = int(count_str)
-        except ValueError:
-            count = 0
-        if count <= 0:
+        if count_str == "0":
             return None
         value_str = nodes[0].xpath('string(.//span[contains(@class,"jrRatingValue")]/span[1])').strip()
         try:
-            return float(value_str)
+            value = float(value_str)
         except ValueError:
             return None
+        return value if value > 0 else None
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -755,7 +781,8 @@ class FaneditOrg:
         # The fanedit type ("FanFix", ...) is also listed as a genre, so Plex
         # can filter a library on it.
         genres = [g for g in (detail.get("genres") or []) if g]
-        genres += [t for t in (detail.get("faneditTypes") or []) if t not in genres]
+        types = [_FANEDIT_TYPE_SPELLINGS.get(t.lower(), t) for t in detail.get("faneditTypes") or []]
+        genres += [t for t in types if t not in genres]
         if genres:
             entry.genres = genres
 
