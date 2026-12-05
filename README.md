@@ -406,6 +406,12 @@ pytest
 
 ## Changes
 
+### 1.3.1
+- The summary now includes the edit's details (type, franchise, awards, original release etc) and notes, when `INCLUDE_EXTRA_IN_SUMMARY` is on
+- The fanedit type is also listed as a genre, so a library can be filtered on it
+- Fixed synopses being cut off at the first line break or formatting
+- Refresh metadata in Plex to update movies already in your library
+
 ### 1.3.0
 - fanedit.org browser checks can be solved by a FlareSolverr or Byparr service
 - New options: `FLARESOLVERR_URL`, `CHALLENGE_SOLVER`, `FLARESOLVERR_TIMEOUT`, `PROVIDER_USER_AGENT_URL`
