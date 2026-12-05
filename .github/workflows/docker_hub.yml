@@ -9,49 +9,44 @@ jobs:
   project-info:
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.get_version.outputs.value }}
-      short_description: ${{ steps.get_short_description.outputs.value }}
-      image_name: ${{ steps.get_image_name.outputs.value }}
-      platforms: ${{ steps.get_platforms.outputs.value }}
+      version: ${{ steps.pyproject.outputs.version }}
+      short_description: ${{ steps.pyproject.outputs.short_description }}
+      image_name: ${{ steps.pyproject.outputs.image_name }}
+      platforms: ${{ steps.pyproject.outputs.platforms }}
       should_run: ${{ steps.check_tag.outputs.should_run }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
 
-      - name: Extract version from pyproject.toml
-        id: get_version
-        uses: SebRollen/toml-action@v1.2.0
-        with:
-          file: pyproject.toml
-          field: project.version
+      # tomllib is in the runner's Python, so no third-party action is needed.
+      # A missing key raises, failing the job.
+      - name: Read project settings from pyproject.toml
+        id: pyproject
+        shell: python
+        run: |
+          import os
+          import tomllib
 
-      - name: Extract Docker short description from pyproject.toml
-        id: get_short_description
-        uses: SebRollen/toml-action@v1.2.0
-        with:
-          file: pyproject.toml
-          field: tool.docker.short_description
+          with open("pyproject.toml", "rb") as f:
+              config = tomllib.load(f)
 
-      - name: Extract Docker image name from pyproject.toml
-        id: get_image_name
-        uses: SebRollen/toml-action@v1.2.0
-        with:
-          file: pyproject.toml
-          field: tool.docker.image
-
-      - name: Extract Docker platforms from pyproject.toml
-        id: get_platforms
-        uses: SebRollen/toml-action@v1.2.0
-        with:
-          file: pyproject.toml
-          field: tool.docker.platforms
+          docker = config["tool"]["docker"]
+          outputs = {
+              "version": config["project"]["version"],
+              "short_description": docker["short_description"],
+              "image_name": docker["image"],
+              "platforms": docker["platforms"],
+          }
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              for name, value in outputs.items():
+                  f.write(f"{name}={value}\n")
 
       - name: Check if version already exists on Docker Hub
         id: check_tag
         run: |
-          VERSION="${{ steps.get_version.outputs.value }}"
+          VERSION="${{ steps.pyproject.outputs.version }}"
           STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
-            "https://hub.docker.com/v2/repositories/${{ steps.get_image_name.outputs.value }}/tags/v${VERSION}/")
+            "https://hub.docker.com/v2/repositories/${{ steps.pyproject.outputs.image_name }}/tags/v${VERSION}/")
           if [ "$STATUS" = "200" ]; then
             echo "should_run=false" >> "$GITHUB_OUTPUT"
             echo "Version v${VERSION} already exists on Docker Hub - skipping build"
