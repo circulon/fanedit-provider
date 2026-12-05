@@ -27,6 +27,7 @@ with Docker Compose it is one file and one command.
   - [3. Add the provider and agent to Plex](#3-add-the-provider-and-agent-to-plex)
   - [4. Add or update a library](#4-add-or-update-a-library)
 - [Matching your movies](#matching-your-movies)
+- [What Plex shows](#what-plex-shows)
 - [Options](#options)
   - [Entry content](#entry-content)
   - [Search](#search)
@@ -243,6 +244,25 @@ The provider searches fanedit.org by title, so name each movie as it is titled o
 - If it isn't matched, or is matched wrongly, use **Fix Match** (or **Match**) on the movie in Plex and pick from the
   list
 - The matching thresholds can be changed - see [Search](#search)
+- Titles fanedit.org files as `Name, The` are shown as `The Name` and sorted under `Name`
+
+## What Plex shows
+
+Taken from the movie's fanedit.org listing, approved or unapproved, where the listing has it:
+
+| In Plex | From the listing |
+| --- | --- |
+| Title, original title | Title, original movie or show |
+| Release date, duration | Fanedit release date and running time |
+| Director | Faneditor, with the role "Fan Editor" |
+| Genres | Genres and the fanedit type |
+| Ratings | Trusted Reviewer rating (critic) and user rating (audience) |
+| Posters | Listing poster, photos and cover art |
+| IMDb ID | IMDb link |
+| Summary | Synopsis, then the details, changes and notes (see [Entry content](#entry-content)) |
+
+Details of the editor's own release files (subtitles, HD, surround sound, special features) are left out, as they may
+not match your copy.
 
 ## Options
 
@@ -403,6 +423,10 @@ To fix it:
 pip install -r requirements-dev.txt
 pytest
 ```
+
+`tests/test_fanedit_org_pages.py` checks what is extracted from saved fanedit.org pages. They are in
+`tests/fixtures/fanedit_org_pages.zip`, each named for what it tests. To change one, unzip the archive, edit, and zip
+the files again without folders.
 
 ## Changes
 
