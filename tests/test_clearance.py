@@ -254,3 +254,61 @@ def test_single_result_redirect_is_not_fetched_twice():
         assert source.get_entry(candidate.upstream_id) is not None
 
     assert detail.call_count == 1
+
+
+def _persisting_source(site, solver, path):
+    transport = build_clearance_transport(
+        ["fanedit.org"],
+        SERVICE_URL,
+        clearance_file=path,
+        transport=httpx.MockTransport(site),
+        solver_transport=httpx.MockTransport(solver),
+    )
+    return FaneditOrg(FaneditOrgConfig(), client=httpx.Client(transport=transport))
+
+
+def test_saved_clearance_is_reused_after_a_restart(tmp_path):
+    path = tmp_path / "cache" / "clearance.json"
+    site, solver = Site(), Solver()
+    assert _persisting_source(site, solver, path).get_entry(RATING_KEY) is not None
+    assert path.stat().st_mode & 0o077 == 0
+
+    assert _persisting_source(site, solver, path).get_entry(RATING_KEY) is not None
+    assert len(solver.commands) == 1
+
+
+def test_expired_saved_cookie_is_solved_again(tmp_path):
+    path = tmp_path / "clearance.json"
+    cookie = {"name": "clearance", "value": "ok", "domain": ".fanedit.org", "expiry": 1}
+    path.write_text(json.dumps({"fanedit.org": {"user_agent": "UA", "cookies": [cookie]}}))
+    solver = Solver()
+
+    assert _persisting_source(Site(), solver, path).get_entry(RATING_KEY) is not None
+    assert len(solver.commands) == 1
+
+
+def test_refused_clearance_is_removed_from_the_file(tmp_path, caplog):
+    path = tmp_path / "clearance.json"
+    source = _persisting_source(Site(accepts_cookie=False), Solver(), path)
+    source.get_entry(RATING_KEY)
+    assert not path.exists() or json.loads(path.read_text()) == {}
+    assert "still challenged" in caplog.text
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", '{"fanedit.org": {}}'])
+def test_unreadable_clearance_file_is_ignored(tmp_path, content):
+    path = tmp_path / "clearance.json"
+    path.write_text(content)
+    solver = Solver()
+
+    assert _persisting_source(Site(), solver, path).get_entry(RATING_KEY) is not None
+    assert len(solver.commands) == 1
+
+
+def test_unwritable_clearance_file_does_not_fail_requests(tmp_path, caplog):
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    source = _persisting_source(Site(), Solver(), blocker / "clearance.json")
+
+    assert source.get_entry(RATING_KEY) is not None
+    assert "Could not save the clearance" in caplog.text

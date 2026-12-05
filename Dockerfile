@@ -19,7 +19,10 @@ COPY pyproject.toml ./
 COPY app ./app
 COPY wsgi.py run.py gunicorn.conf.py ./
 
-RUN useradd --create-home --uid 1000 appuser
+# The cache directory holds the solved cookies; created here so a volume
+# mounted on it belongs to appuser.
+RUN useradd --create-home --uid 1000 appuser \
+    && install -d -o appuser -g appuser /home/appuser/.cache /home/appuser/.cache/fanedit-provider
 USER appuser
 
 # Port, workers and threads come from the app config (PORT/WORKERS/THREADS

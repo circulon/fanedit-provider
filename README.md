@@ -92,10 +92,14 @@ services:
             - "32900:32900"
         environment:
             FLARESOLVERR_URL: http://flaresolverr:8191/v1
+        volumes:
+            - clearance:/home/appuser/.cache/fanedit-provider
         restart: unless-stopped
     flaresolverr:
         image: ghcr.io/flaresolverr/flaresolverr:latest
         restart: unless-stopped
+volumes:
+    clearance:
 ```
 
 then start it:
@@ -126,6 +130,7 @@ docker run -d \
     --name fanedit-provider \
     --network fanedit \
     -e FLARESOLVERR_URL=http://flaresolverr:8191/v1 \
+    -v fanedit-clearance:/home/appuser/.cache/fanedit-provider \
     --restart unless-stopped \
     circulon/fanedit-provider
 ```
@@ -310,13 +315,14 @@ requests fail and no metadata can be gathered for them.
 | `FLARESOLVERR_URL` | `http://localhost:8191/v1` | The solver's address, for either service. Empty = never use a solver |
 | `CHALLENGE_SOLVER` | `flaresolverr` | Which service is at that address: `flaresolverr` or `byparr` |
 | `FLARESOLVERR_TIMEOUT` | `90` | Seconds to wait for a page to be solved, for either service |
+| `CLEARANCE_FILE` | `~/.cache/fanedit-provider/clearance.json` | Where solved cookies are kept across restarts. Empty = memory only |
 
 From a provider running in Docker, `localhost` is the provider's own container: set `FLARESOLVERR_URL` to the solver's
 service or container name, as in the Quickstart.
 
 #### Using Byparr instead
 
-**Docker Compose:** replace the `flaresolverr` service with:
+**Docker Compose:** replace the `flaresolverr` service (keeping the `volumes:` section at the end) with:
 
 ```yaml
     byparr:
@@ -349,13 +355,15 @@ Both solvers use port `8191`. To run both, publish one on another port, e.g. `-p
 #### How it behaves
 
 The solver is only contacted when a request is challenged. It visits the page once and its cookies and user agent are
-reused for later requests.
+reused for later requests, including after a restart, until they expire or fanedit.org challenges them.
 
 - Reused cookies are sent with [curl_cffi](https://github.com/lexiforest/curl_cffi), imitating the solver's browser
 - Requests that arrive during a solve wait for it
 - If a solve doesn't get past the challenge, no other is tried for 5 minutes
 - After a `429` with `Retry-After`, requests wait until that time has passed
-- Each worker process keeps its own cookies
+- Each worker process keeps its own cookies and solves for itself, so leave `WORKERS` at `1`
+- In Docker, keep the volume on `/home/appuser/.cache/fanedit-provider` so a new container reuses the cookies
+- Each solve is logged, as is its result
 
 The provider talks to the solver with [httpx-clearway](https://github.com/circulon/httpx-clearway), which is installed
 with the other requirements.
@@ -365,8 +373,8 @@ with the other requirements.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `PORT` | `32900` | Port to listen on. In Docker, change the port mapping to match, e.g. `-e PORT=8080 -p 8080:8080` |
-| `WORKERS` | `2` | Worker processes (gunicorn and Docker only) |
-| `THREADS` | `4` | Request threads per worker (gunicorn and Docker only) |
+| `WORKERS` | `1` | Worker processes (gunicorn and Docker only). Each runs its own challenge solves |
+| `THREADS` | `8` | Request threads per worker (gunicorn and Docker only) |
 | `LOG_LEVEL` | `INFO` | e.g. `DEBUG`, `INFO`, `WARNING` |
 | `DEBUG` | `false` | Flask debug mode, `python run.py` only. Leave off: the debugger lets anyone who can reach it run code |
 

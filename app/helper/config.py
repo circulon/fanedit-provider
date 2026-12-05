@@ -21,6 +21,12 @@ class Config(BaseConfig):
     MINIMUM_EXACT_SCORE = 90
     MINIMUM_MANUAL_SCORE = 70
 
+    # --- Server -------------------------------------------------------------
+    # One process: the solved cookies are shared by its threads, while each
+    # extra worker would run its own browser solves.
+    WORKERS = 1
+    THREADS = 8
+
     # --- Source client caches ----------------------------------------------
     ENTRY_CACHE_MAX_SIZE = 200
     SEARCH_CACHE_MAX_SIZE = 100

@@ -147,6 +147,10 @@ class FaneditOrgConfig:
     flaresolverr_timeout: float = field(default=90.0, metadata={"setting": "FLARESOLVERR_TIMEOUT"})
     # Which service is at the URL: flaresolverr | byparr
     solver: str = field(default="flaresolverr", metadata={"setting": "CHALLENGE_SOLVER"})
+    # Where the solved cookies are kept across restarts; empty = memory only.
+    clearance_file: str = field(
+        default="~/.cache/fanedit-provider/clearance.json", metadata={"setting": "CLEARANCE_FILE"}
+    )
 
 
 class FaneditOrg:
@@ -190,6 +194,7 @@ class FaneditOrg:
                 solver=solver,
                 timeout=self.config.flaresolverr_timeout,
                 connect_timeout=self.config.connect_timeout,
+                clearance_file=self.config.clearance_file,
             )
         except ValueError as exc:
             raise ConfigError(f"Invalid solver setting: {exc}") from None

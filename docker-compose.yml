@@ -7,7 +7,11 @@ services:
     environment:
       FLARESOLVERR_URL: http://flaresolverr:8191/v1
 #      PORT: "32900"
+    volumes:
+      - clearance:/home/appuser/.cache/fanedit-provider
     restart: unless-stopped
   flaresolverr:
     image: ghcr.io/flaresolverr/flaresolverr:latest
     restart: unless-stopped
+volumes:
+  clearance:
