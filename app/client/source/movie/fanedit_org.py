@@ -9,7 +9,8 @@ SourceMetadata:
      listing (poster thumbnail, release year) without needing a second
      request, pre-filtered by ``ignore_score`` before being translated -
      see app/service/search.py, which relies on that pre-filtering to avoid
-     resolving every candidate's full metadata eagerly.
+     resolving every candidate's full metadata eagerly. A search with only
+     one match is the exception: its page is read straight away.
   2. ``get_entry()`` - resolves a single candidate's full metadata by
      deriving the fanedit.org URL back out of the ratingKey (see
      ``_rating_key_to_url`` below) and scraping that entry's detail page
@@ -58,11 +59,15 @@ _NESTED_YOUTUBE_RE = re.compile(
     r"youtube\.com/embed/https?://(?:www\.)?(?:youtu\.be/|youtube\.com/watch\?v=)([\w-]+)"
 )
 
+# A title filed with its article at the end: "Tenant, The" or, with more after
+# it, "Tenant, The (Special Edition)".
+_TRAILING_ARTICLE_RE = re.compile(r"^(?P<name>.+?), The(?P<rest>$|\s*[(\[:].*|\s+-\s.*)")
+
 # The first run of digits in a runtime string, e.g. "102 minutes" -> 102.
 _MINUTES_RE = re.compile(r"\d+")
 
-# How long a detail page fetched by a search redirect is kept for get_entry().
-_REDIRECT_REUSE_SECONDS = 60
+# How long a detail page fetched during a search is kept for get_entry().
+_DETAIL_REUSE_SECONDS = 60
 
 # Services that can solve a challenge (CHALLENGE_SOLVER).
 _SOLVERS = ("flaresolverr", "byparr")
@@ -96,6 +101,17 @@ _DETAIL_FIELDS = (
     ("jrTimeaddedmin",),
     ("jrReleaseinformation", "jrReleaseinformationunvetted"),
 )
+
+
+def _move_article(title: str) -> tuple[str, str | None]:
+    """A title ending ", The" as ``("The <title>", "<title>")``: the name to
+    show and the one to sort by. Any other title is returned unchanged, with
+    no sort name."""
+    match = _TRAILING_ARTICLE_RE.match(title)
+    if not match:
+        return title, None
+    sort_title = match["name"] + match["rest"]
+    return f"The {sort_title}", sort_title
 
 
 class FaneditOrgError(SourceUnavailableError):
@@ -154,7 +170,7 @@ class FaneditOrg:
         # Held for the life of the source, so connections and any clearance
         # are reused by every request.
         self.client = client or self._build_client()
-        self._redirected: TTLCache = TTLCache(maxsize=50, ttl_seconds=_REDIRECT_REUSE_SECONDS)
+        self._fetched: TTLCache = TTLCache(maxsize=50, ttl_seconds=_DETAIL_REUSE_SECONDS)
 
     def _build_client(self) -> httpx.Client:
         """A plain client, or with ``flaresolverr_url`` set, one that has the
@@ -195,13 +211,33 @@ class FaneditOrg:
 
         matching = [
             c for c in candidates
-            if title_match_score(query, c.get("title") or "") >= ignore_score
+            if title_match_score(query, _move_article(c.get("title") or "")[0]) >= ignore_score
         ]
         logger.info(
             "fanedit.org search for %r found %d candidate(s), %d passed the title pre-filter",
             query, len(candidates), len(matching),
         )
+        if len(matching) == 1:
+            matching = [self._with_detail(matching[0])]
         return [e for e in (self._normalize_candidate(c) for c in matching) if e is not None]
+
+    def _with_detail(self, candidate: dict[str, Any]) -> dict[str, Any]:
+        """A search's only match, with its whole listing page under
+        ``"detail"`` so the result is as full as get_entry()'s. A results row
+        shows little, and an unapproved listing's has no director or year.
+        Returned as it was if the page can't be read."""
+        url = candidate["url"]
+        if candidate.get("detail"):
+            return candidate
+        try:
+            detail = self._scrape_entry_detail(url)
+        except Exception as exc:  # noqa: BLE001 - the row is still a usable result
+            logger.warning("Could not fetch the only search result %r: %s", url, exc)
+            return candidate
+        if detail is None:
+            return candidate
+        self._fetched.set(url, detail)
+        return {**candidate, "detail": detail}
 
     def get_entry(self, rating_key: str) -> SourceMetadata | None:
         try:
@@ -216,7 +252,7 @@ class FaneditOrg:
             return None
 
         try:
-            detail = self._redirected.get(url) or self._scrape_entry_detail(url)
+            detail = self._fetched.get(url) or self._scrape_entry_detail(url)
         except FaneditOrgError:
             raise
         except Exception as exc:  # noqa: BLE001 - a broken scrape shouldn't break the request
@@ -428,9 +464,10 @@ class FaneditOrg:
         search results page to the entry's own detail page instead of
         showing a listing (see _scrape_search_candidates's docstring).
         Reuses the detail-page extraction (_extract_detail) and reshapes it
-        into the same lightweight candidate shape a normal listing row
-        would produce, so the rest of _scrape_search_candidates (dedup,
-        max_candidates) doesn't need to care which case it was."""
+        into the candidate shape a normal listing row would produce, so the
+        rest of _scrape_search_candidates (dedup, max_candidates) doesn't
+        need to care which case it was. The whole scrape is kept under
+        ``"detail"``, so the search result is as full as get_entry()'s."""
         try:
             detail = self._extract_detail(root)
         except Exception as exc:  # noqa: BLE001 - a parsing surprise shouldn't break the request
@@ -441,21 +478,9 @@ class FaneditOrg:
             return None
 
         # This was the entry's own page: don't fetch it again for get_entry().
-        self._redirected.set(page_url, detail)
+        self._fetched.set(page_url, detail)
 
-        candidate: dict[str, Any] = {"url": page_url, "title": detail["title"]}
-        if detail.get("thumbnailUrl"):
-            candidate["thumb"] = detail["thumbnailUrl"]
-        release_date = detail.get("releaseDate")
-        if release_date:
-            # _extract_detail() already produces an ISO "YYYY-MM-DD" string
-            # (not the raw scraped text _safe_parse_year expects), so just
-            # pull the leading year out directly.
-            try:
-                candidate["year"] = int(release_date[:4])
-            except (TypeError, ValueError):
-                pass
-        return candidate
+        return {"url": page_url, "title": detail["title"], "detail": detail}
 
     # ------------------------------------------------------------------
     # get_entry() detail-page extraction
@@ -754,14 +779,20 @@ class FaneditOrg:
     def _normalize_candidate(self, candidate: dict[str, Any]) -> SourceMetadata | None:
         """A fanedit.org search-listing row: url/title always present,
         thumb/year present only when the structured scrape strategy found
-        them."""
+        them. A search with a single match has the whole detail page
+        instead."""
         url = candidate.get("url")
         title = candidate.get("title")
         if not url or not title:
             return None
 
+        if candidate.get("detail"):
+            return self._normalize_detail(self._url_to_rating_key(url), candidate["detail"])
+
         entry = SourceMetadata(
-            upstream_id=self._url_to_rating_key(url), title=title, metadata_type=MetadataType.MOVIE
+            upstream_id=self._url_to_rating_key(url),
+            title=_move_article(title)[0],
+            metadata_type=MetadataType.MOVIE,
         )
         if candidate.get("thumb"):
             entry.thumb = candidate["thumb"]
@@ -775,15 +806,17 @@ class FaneditOrg:
         into ``SourceMetadata``. Fields with no matching SourceMetadata
         field (franchise, the *original* movie's release date, ...) are only
         carried as text in ``summary_extra``."""
+        title, title_sort = _move_article(detail.get("title") or "")
         entry = SourceMetadata(
             upstream_id=rating_key,
-            title=detail.get("title") or "",
+            title=title,
+            title_sort=title_sort,
             metadata_type=MetadataType.MOVIE,
             originally_available_at=detail.get("releaseDate"),
             summary=(detail.get("synopsis") or "").strip() or None,
         )
 
-        original_titles = [t for t in (detail.get("originalMovieTitles") or []) if t]
+        original_titles = [_move_article(t)[0] for t in (detail.get("originalMovieTitles") or []) if t]
         if original_titles:
             entry.original_title = ", ".join(original_titles)
 

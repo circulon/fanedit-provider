@@ -462,3 +462,143 @@ def test_search_results_page_rows(pages_dir):
 )
 def test_runtime_text(text, minutes):
     assert FaneditOrg._parse_minutes(text) == minutes
+
+
+@pytest.mark.parametrize(
+    "filed, title, sort_title",
+    [
+        ("Gamechangers, The", "The Gamechangers", "Gamechangers"),
+        (
+            "Dark Knight: IMAX 1.43:1 Restoration, The",
+            "The Dark Knight: IMAX 1.43:1 Restoration",
+            "Dark Knight: IMAX 1.43:1 Restoration",
+        ),
+        (
+            "Tenant, The (Special Edition Blu-ray)",
+            "The Tenant (Special Edition Blu-ray)",
+            "Tenant (Special Edition Blu-ray)",
+        ),
+        # Left alone, with no sort title.
+        ("The Evil Dead", "The Evil Dead", None),
+        ("The Good, The Bad and The Ugly", "The Good, The Bad and The Ugly", None),
+    ],
+)
+def test_title_with_a_trailing_article(filed, title, sort_title):
+    url = "https://fanedit.org/an-edit/"
+    page = f"""<html><body><div id="primary"><div>
+    <h1><span itemprop="headline">{filed}</span></h1>
+    <div class="jrOriginalmovietitle jrFieldRow"><div class="jrFieldValue">{filed}</div></div>
+    </div></div></body></html>""".encode()
+    app = create_app(TestConfig)
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(url).mock(return_value=httpx.Response(200, content=page))
+        resp = app.test_client().get(f"{URL_PREFIX_METADATA}/{FaneditOrg._url_to_rating_key(url)}")
+
+    metadata = resp.get_json()["MediaContainer"]["Metadata"][0]
+    assert metadata["title"] == title
+    assert metadata["originalTitle"] == title
+    assert metadata.get("titleSort") == sort_title
+
+
+def test_search_result_title_has_its_article_first(pages_dir):
+    page = (pages_dir / "search-rows-release-date-formats.html").read_bytes()
+    app = create_app(TestConfig)
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get("https://fanedit.org/fanedit-search/search-results/").mock(
+            return_value=httpx.Response(200, content=page)
+        )
+        resp = app.test_client().post(
+            URL_PREFIX_MATCHES, json={"type": 1, "title": "The Dark Knight: IMAX 1.43:1 Restoration"}
+        )
+
+    [result] = resp.get_json()["MediaContainer"]["Metadata"]
+    assert result["title"] == "The Dark Knight: IMAX 1.43:1 Restoration"
+
+
+def test_single_match_redirect_returns_the_whole_listing(pages_dir):
+    """fanedit.org answers a search with one match by redirecting to its page,
+    so the match result already has everything the metadata request gives."""
+    url = "https://fanedit.org/unapproved-gallery-plain-text-fields/"
+    page = (pages_dir / "unapproved-gallery-plain-text-fields.html").read_bytes()
+    search_url = "https://fanedit.org/fanedit-search/search-results/"
+    client = create_app(TestConfig).test_client()
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(search_url).mock(return_value=httpx.Response(302, headers={"Location": url}))
+        detail = mock.get(url).mock(return_value=httpx.Response(200, content=page))
+        match = client.post(URL_PREFIX_MATCHES, json={"type": 1, "title": "evil dead reconstruction", "manual": 1})
+        metadata = client.get(f"{URL_PREFIX_METADATA}/{FaneditOrg._url_to_rating_key(url)}")
+
+    [result] = match.get_json()["MediaContainer"]["Metadata"]
+    assert result["Director"] == [{"tag": "MovieMason", "role": "Fan Editor"}]
+    assert result.pop("score") > 0
+    assert result == metadata.get_json()["MediaContainer"]["Metadata"][0]
+    assert detail.call_count == 1
+
+
+# A results list showing one unapproved listing: only a thumbnail and title.
+_ONE_ROW = """<div class="jrRow"><div>
+<div class="jrListingThumbnail"><img data-jr-src="https://images.example/thumbnail/200x283s/poster.png"></div>
+<div class="jrListingTitle"><a href="/{case}/">{title}</a></div>
+</div></div>"""
+_SEARCH_URL = "https://fanedit.org/fanedit-search/search-results/"
+_EVIL_DEAD = "unapproved-gallery-plain-text-fields"
+
+
+def _results(*rows: tuple[str, str]) -> httpx.Response:
+    body = "".join(_ONE_ROW.format(case=case, title=title) for case, title in rows)
+    return httpx.Response(200, html=f'<html><body><div id="jr-pagenav-ajax">{body}</div></body></html>')
+
+
+def _manual_match(client) -> list[dict]:
+    resp = client.post(URL_PREFIX_MATCHES, json={"type": 1, "title": "evil dead reconstruction", "manual": 1})
+    return resp.get_json()["MediaContainer"]["Metadata"]
+
+
+def test_single_row_search_result_returns_the_whole_listing(pages_dir):
+    url = f"https://fanedit.org/{_EVIL_DEAD}/"
+    page = (pages_dir / f"{_EVIL_DEAD}.html").read_bytes()
+    client = create_app(TestConfig).test_client()
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(_SEARCH_URL).mock(return_value=_results((_EVIL_DEAD, "The Evil Dead: HD Theatrical Reconstruction")))
+        detail = mock.get(url).mock(return_value=httpx.Response(200, content=page))
+        [result] = _manual_match(client)
+        metadata = client.get(f"{URL_PREFIX_METADATA}/{FaneditOrg._url_to_rating_key(url)}")
+
+    assert result["Director"] == [{"tag": "MovieMason", "role": "Fan Editor"}]
+    assert result["year"] == 2026
+    assert result.pop("score") > 0
+    assert result == metadata.get_json()["MediaContainer"]["Metadata"][0]
+    assert detail.call_count == 1
+
+
+def test_single_row_result_is_kept_when_its_page_cannot_be_read():
+    client = create_app(TestConfig).test_client()
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.get(_SEARCH_URL).mock(return_value=_results((_EVIL_DEAD, "The Evil Dead: HD Theatrical Reconstruction")))
+        mock.get(f"https://fanedit.org/{_EVIL_DEAD}/").mock(return_value=httpx.Response(500))
+        [result] = _manual_match(client)
+
+    assert result["title"] == "The Evil Dead: HD Theatrical Reconstruction"
+    assert "Director" not in result
+
+
+def test_several_search_results_do_not_fetch_their_pages():
+    client = create_app(TestConfig).test_client()
+
+    with respx.mock(assert_all_called=False) as mock:
+        search = mock.get(_SEARCH_URL).mock(
+            return_value=_results(
+                ("one", "Evil Dead Reconstruction"), ("two", "Evil Dead Reconstruction Redux")
+            )
+        )
+        pages = mock.get(url__regex=r"https://fanedit\.org/(one|two)/").mock(return_value=httpx.Response(500))
+        results = _manual_match(client)
+
+    assert len(results) == 2
+    assert search.call_count == 1
+    assert pages.call_count == 0

@@ -42,13 +42,13 @@ class Mapper:
 
     # ------------------------------------------------------------------
     def map_search_result(self, entry: SourceMetadata, score: int | None = None) -> dict[str, Any]:
-        """Map a lightweight search candidate. Only ``ratingKey``/``key``/
-        ``guid``/``type``/``title`` are guaranteed."""
-        metadata = self._base_metadata(entry)
-        metadata.score = score
-        metadata.year = entry.year or self._extract_year(entry.originally_available_at)
-        metadata.thumb = entry.thumb
-        return metadata.to_dict()
+        """Map a search candidate: everything the source put on it, which is
+        often little more than ``ratingKey``/``key``/``guid``/``type``/
+        ``title``, plus its ``score``."""
+        result = self.map_full_entry(entry)
+        if score is not None:
+            result["score"] = score
+        return result
 
     # ------------------------------------------------------------------
     def map_full_entry(self, entry: SourceMetadata) -> dict[str, Any]:
