@@ -321,6 +321,38 @@ PAGES = {
         "synopsis": "[CBB] This combines",
         "sections": ["Editing Details:", "Cuts & Additions:", "Special Thanks:"],
     },
+    # Both kinds of rating, and a malformed Amazon link beside the IMDb one.
+    "preservation-pasted-youtube-link": {
+        "metadata": {
+            "title": "Ransom - Laserdisc Extended Edition - Fanedit Preservation and Restoration",
+            "originalTitle": "Ransom",
+            "originallyAvailableAt": "2024-12-01",
+            "year": 2024,
+            "duration": 140 * 60_000,
+            "Director": [{"tag": "Fran Garcia", "role": "Fan Editor"}],
+            "Genre": [{"tag": "Action"}, {"tag": "Drama"}, {"tag": "Thriller"}, {"tag": "Extended Edition"}],
+            "Guid": [{"id": "imdb://tt0117438"}],
+            "Rating": [_rating(9.8, "critic"), _rating(9.8, "audience")],
+        },
+        "images": ["09/6f/ed/Ransom-LD-Extended-Cut-88-1735160248.jpg"],
+        "details": [
+            "Fanedit Type: Extended Edition",
+            "Original Release Date: 1996",
+            "Original Running Time: 121 minutes",
+            "Time Cut: 0 minutes",
+            "Time Added: 19 minutes",
+            "Release Information: Digital",
+        ],
+        "synopsis": "This a 28th Anniversary restoration",
+        "sections": [
+            "Editing Details:",
+            "Cuts and Additions:",
+            "Intention:",
+            "Additional Notes:",
+            "Other Sources:",
+            "Special Thanks:",
+        ],
+    },
 }
 
 
@@ -366,22 +398,28 @@ def test_page_metadata(case, pages_dir):
     assert metadata == expected["metadata"]
 
 
-def test_vimeo_trailer_is_listed_in_extras(pages_dir):
-    url = "https://fanedit.org/approved-vimeo-trailer-spaced-title/"
-    page = (pages_dir / "approved-vimeo-trailer-spaced-title.html").read_bytes()
+@pytest.mark.parametrize(
+    "case, trailer, label",
+    [
+        (
+            "approved-vimeo-trailer-spaced-title",
+            "https://player.vimeo.com/video/1242996737?title=0&byline=0&portrait=0",
+            "Trailer",
+        ),
+        # The page's embed is ".../embed/https://youtu.be/<id>".
+        ("preservation-pasted-youtube-link", "https://www.youtube.com/embed/MAuPFRu0k2g", "Trailer 1"),
+    ],
+)
+def test_trailer_is_listed_in_extras(pages_dir, case, trailer, label):
+    url = f"https://fanedit.org/{case}/"
+    page = (pages_dir / f"{case}.html").read_bytes()
     app = create_app(TestConfig)
 
     with respx.mock(assert_all_called=True) as mock:
         mock.get(url).mock(return_value=httpx.Response(200, content=page))
         resp = app.test_client().get(f"{URL_PREFIX_METADATA}/{FaneditOrg._url_to_rating_key(url)}/extras")
 
-    assert resp.get_json()["MediaContainer"]["Extras"] == [
-        {
-            "type": "extra",
-            "url": "https://player.vimeo.com/video/1242996737?title=0&byline=0&portrait=0",
-            "alt": "Trailer",
-        }
-    ]
+    assert resp.get_json()["MediaContainer"]["Extras"] == [{"type": "extra", "url": trailer, "alt": label}]
 
 
 def test_search_row_year_from_a_plain_text_unapproved_date():

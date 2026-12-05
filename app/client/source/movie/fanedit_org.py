@@ -52,6 +52,12 @@ _IMDB_ID_RES = (
     re.compile(r"tt(\d{7,9})"),
 )
 
+# A YouTube embed given a whole video link where only the id belongs, e.g.
+# ".../embed/https://youtu.be/<id>", which won't play.
+_NESTED_YOUTUBE_RE = re.compile(
+    r"youtube\.com/embed/https?://(?:www\.)?(?:youtu\.be/|youtube\.com/watch\?v=)([\w-]+)"
+)
+
 # The first run of digits in a runtime string, e.g. "102 minutes" -> 102.
 _MINUTES_RE = re.compile(r"\d+")
 
@@ -564,6 +570,9 @@ class FaneditOrg:
             src = (iframe.get("src") or "").strip()
             if not src:
                 continue
+            nested = _NESTED_YOUTUBE_RE.search(src)
+            if nested:
+                src = f"https://www.youtube.com/embed/{nested.group(1)}"
             label_nodes = iframe.xpath("preceding::b[1]")
             label = label_nodes[0].text_content().strip() if label_nodes else ""
             trailers.append({"title": label or f"Trailer {i}", "url": src})
