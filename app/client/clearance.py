@@ -13,14 +13,14 @@ version is pinned to the minor release (see pyproject.toml).
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 import json
 import logging
 import os
+from pathlib import Path
 import tempfile
 import threading
 import time
-from collections.abc import Iterable
-from pathlib import Path
 
 import httpx
 from httpx_clearway import ByparrConfig, FlareSolverrConfig

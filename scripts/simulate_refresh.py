@@ -25,7 +25,9 @@ The saved cookies go to a temporary file, so your own are left alone.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
+from pathlib import Path
 import re
 import socket
 import subprocess
@@ -33,8 +35,6 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from zipfile import ZipFile
 
 import httpx

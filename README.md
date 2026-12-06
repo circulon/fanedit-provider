@@ -400,6 +400,7 @@ or the terminal when running from source. Set `LOG_LEVEL=DEBUG` for more detail.
 | Log shows a Cloudflare challenge or `403 Forbidden` | [Start a challenge solver](#1-start-the-challenge-solver) and check the [solver settings](#challenge-solver) |
 | A solver is running but requests still fail | `FLARESOLVERR_URL` is reachable from the provider and `CHALLENGE_SOLVER` names the right service. After a failed solve, none is tried again for 5 minutes |
 | Log says `Cannot connect to FlareSolverr` (or Byparr), `No reply in time` or `Check that service_url` | See [The solver can't be reached](#the-solver-cant-be-reached) |
+| Log often says `still challenged ... with the solved cookies` | fanedit.org is refusing the solver's cookies when they're reused. Try the other [solver](#challenge-solver) |
 | `503` responses | fanedit.org is down, erroring or blocking the request. These aren't cached, so try again later |
 | A movie isn't matched | See [Matching your movies](#matching-your-movies). The log lists each result's score |
 | The provider stops at startup with `ConfigError` | An option has an invalid value; the message names it |
@@ -436,7 +437,29 @@ pytest
 `tests/fixtures/fanedit_org_pages.zip`, each named for what it tests. To change one, unzip the archive, edit, and zip
 the files again without folders.
 
+`scripts/simulate_refresh.py` simulates a full library refresh, to check that concurrent requests share one solve and
+that the saved cookies are reused after a restart:
+
+```sh
+python scripts/simulate_refresh.py
+```
+
+It needs Docker, and makes real requests to fanedit.org. It starts its own Byparr container and provider, requests the
+listings in the fixture pages 8 at a time, then restarts the provider and requests them again. Both logs are shown,
+followed by a summary of each round. Run it with `--help` for the options, such as `--solver flaresolverr` or
+`--concurrency 1`.
+
 ## Changes
+
+### 1.4.0
+- Solved cookies are saved and reused after a restart, until they expire or fanedit.org challenges them
+- New option: `CLEARANCE_FILE`, where the cookies are saved (empty = memory only)
+- `WORKERS` now defaults to `1` and `THREADS` to `8`, so requests share one solve instead of each worker running its own
+- Each solve is logged with how long it took, as is a page still challenged after one
+- The included `docker-compose.yml` keeps the cookies in a `clearance` volume
+- Added `scripts/simulate_refresh.py` to check cookie reuse and request queueing
+- When upgrading: if you set `WORKERS` or `THREADS` yourself, change them to `1` and `8`. With Docker, add the volume
+  shown in the [Quickstart](#2-start-the-provider) to keep the cookies when the container is replaced
 
 ### 1.3.2
 - Fixed Unapproved Fanedit listings having no director, original title, fanedit type genre, release date, duration or synopsis
